@@ -1,0 +1,111 @@
+name: DinoForge Kernel & Drivers CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  forge-and-hygiene:
+    name: Forge Workspace Tests & Hygiene Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: rust-src, llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Forge workspace tests (manifest, probe, codegen)
+        run: cargo test
+
+      - name: Enforce AGENTS.md thin lib.rs rule (<= 100 lines)
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r f; do
+            lines=$(wc -l < "$f")
+            if [ "$lines" -gt 100 ]; then
+              echo "::error file=$f::lib.rs exceeds 100-line thin facade limit ($lines lines)"
+              failed=1
+            fi
+          done < <(find . -name "lib.rs" -not -path '*/target/*')
+          exit "$failed"
+
+  kernel-and-drivers:
+    name: Kernel, HAL, Driver-Kit & Real-Silicon Driver Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test core kernel, HAL, DinoFS, ABI, Loom-GFX, and Driver-Kit
+        run: |
+          set -euo pipefail
+          for manifest in \
+            kernel/driver-kit/Cargo.toml \
+            kernel/hal/Cargo.toml \
+            kernel/fs/dino-fs/Cargo.toml \
+            runtime/abi/Cargo.toml \
+            runtime/loom-gfx/Cargo.toml
+          do
+            echo "=== Testing $manifest ==="
+            cargo test --manifest-path "$manifest"
+          done
+
+      - name: Test real-silicon driver crates
+        run: |
+          set -euo pipefail
+          for manifest in \
+            drivers/accel/amdgpu/Cargo.toml \
+            drivers/accel/apple-m5-gpu/Cargo.toml \
+            drivers/accel/adreno810/Cargo.toml \
+            drivers/accel/tegra-gm20b/Cargo.toml \
+            drivers/accel/npu-universal/Cargo.toml \
+            drivers/accel/rocjitsu-sim/Cargo.toml \
+            drivers/audio/audio-universal/Cargo.toml \
+            drivers/audio/qcom-lpass/Cargo.toml \
+            drivers/power/power-universal/Cargo.toml \
+            drivers/power/qcom-pmic/Cargo.toml \
+            drivers/display/display-universal/Cargo.toml \
+            drivers/display/virtio-gpu/Cargo.toml \
+            drivers/camera/camera-universal/Cargo.toml \
+            drivers/camera/qcom-camss/Cargo.toml \
+            drivers/storage/nvme/Cargo.toml \
+            drivers/storage/virtio-blk/Cargo.toml \
+            drivers/bus/pci/Cargo.toml \
+            drivers/bus/iommu/Cargo.toml \
+            drivers/bus/usb-xhci/Cargo.toml \
+            drivers/bus/usb4/Cargo.toml \
+            drivers/net/wifi-universal/Cargo.toml \
+            drivers/net/eth-universal/Cargo.toml \
+            drivers/net/intel-e1000e/Cargo.toml \
+            drivers/net/virtio-net/Cargo.toml \
+            drivers/net/qcom-modem/Cargo.toml \
+            drivers/net/nearby-radio/Cargo.toml \
+            drivers/input/touch-hid/Cargo.toml \
+            drivers/input/virtio-input/Cargo.toml \
+            drivers/sec/amd-psp/Cargo.toml \
+            drivers/sec/apple-sep/Cargo.toml \
+            drivers/sec/tpm2/Cargo.toml \
+            drivers/sec/goodix-fp/Cargo.toml \
+            drivers/sec/nfc-tap/Cargo.toml
+          do
+            echo "=== Testing $manifest ==="
+            cargo test --manifest-path "$manifest"
+          done
