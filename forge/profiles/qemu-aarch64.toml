@@ -1,0 +1,97 @@
+schema_version = 1
+
+[machine]
+id = "qemu-aarch64"
+arch = "aarch64"
+target_cpu = "cortex-a72"
+form_factor = "desktop"
+extra_target_features = ""
+fingerprint_mode = "off"
+fingerprint_blake3 = ""
+
+[cpu]
+cores = 4
+cache_line_bytes = 64
+page_size = 4096
+paging_levels = 4
+hugepages = ["2m", "1g"]
+timer = "arm-generic"
+irq_chip = "gicv3"
+iommu = "none"
+
+[cpu.topology]
+kernel_cores = [0]
+user_cores = [1, 2, 3]
+allow_exclusive_pinning = true
+
+[memory]
+numa_nodes = 1
+dma_coherent = true
+
+[boot]
+protocol = "uefi"
+firmware_table = "devicetree"
+console = ["serial", "gop"]
+
+[pcie]
+rebar_sparse_aperture = true
+virtual_mmio_bridge = true
+
+[[drivers.fixed]]
+name = "serial0"
+driver = "pl011-uart"
+bus = "mmio"
+base = 0x09000000
+
+[[drivers.fixed]]
+name = "gop0"
+driver = "uefi-gop"
+bus = "firmware"
+
+[[drivers.fixed]]
+name = "blk0"
+driver = "virtio-blk"
+bus = "pcie"
+vendor_id = 0x1af4
+device_id = 0x1042
+mount = "/"
+
+[[drivers.fixed]]
+name = "net0"
+driver = "virtio-net"
+bus = "pcie"
+vendor_id = 0x1af4
+device_id = 0x1041
+iface = "eth0"
+
+[[drivers.fixed]]
+name = "nvme0"
+driver = "nvme"
+bus = "pcie"
+mount = "/volumes/nvme0"
+
+[[drivers.fixed]]
+name = "gpu0"
+driver = "rocjitsu-sim"
+bus = "virtual"
+
+[drivers.hotplug]
+classes = ["uefi-gop", "usb-xhci", "usb-hid", "usb-mass-storage"]
+
+[storage]
+root_fs = "dino-fs"
+nvme_per_core_queues = true
+
+[network]
+vpp_enabled = true
+protocol_studio_enabled = true
+hardware_offloads = ["checksum", "tso", "rss"]
+
+[loom]
+enabled = true
+toolchain_rev = "loom-0.2"
+
+[[loom.targets]]
+name = "gpu0"
+kind = "gpu"
+isa = "gfx1151"

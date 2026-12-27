@@ -1,0 +1,148 @@
+schema_version = 1
+
+# Hardware-specialized DinoForgeOS manifest for Nintendo Switch 1
+# (`HAC-001` Erista / `T210` & Mariko `T210B01` / `HAC-001(-01)` / OLED `HEG-001` / Lite `HDH-001`):
+#
+# BOOTLOADER NOTE:
+#   Bootable via Hekate / L4T (`dinoforge-nintendo-switch-1-Image` with 64-byte ARM64 `ARM\x64`
+#   Linux Image header) or Switch U-Boot UEFI (`esp/EFI/BOOT/BOOTAA64.EFI` + `KERNEL.ELF`).
+#
+# Hardware Specification:
+#   SoC:       NVIDIA Tegra X1 (`T210` 20 nm / Mariko `T210B01` 16 nm)
+#   CPUs:      4x ARM Cortex-A57 (ARMv8.0-A, GICv2, ARM Generic Timer, 4 KiB pages)
+#   RAM:       4 GiB LPDDR4 / LPDDR4X unified memory
+#   GPU:       NVIDIA GM20B Maxwell (2 SMs, 256 CUDA cores, `sm_53`, 40-bit GMMU @ 0x5700_0000)
+#   Display:   6.2" 1280x720 LCD / 7" 1280x720 OLED (DC0 MIPI-DSI @ 0x5420_0000) +
+#              1920x1080 @ 60 Hz Docked TV output (DC1 SOR HDMI @ 0x5424_0000)
+#   Audio:     Tegra210 AHUB/I2S1 (`0x702D_1000`, IRQ 109) + ADMA + Realtek ALC5639 (`0x1C`)
+#   Power:     Maxim MAX17050 Fuel Gauge (`0x36`) + TI BQ24193 Charger (`0x6B`, 39W Docked PD) +
+#              Maxim MAX77620 PMIC (`0x3C`) + Tegra PWM Blower Fan (I2C1 @ 0x7000_C000)
+#   Storage:   Tegra210 SDMMC1 microSDXC (`0x700B_0000`, 4-bit UHS-I) / SDMMC4 eMMC 5.1 (`0x700B_0600`)
+#   Wi-Fi/BT:  Broadcom BCM4356 Wi-Fi 5 (802.11ac 2x2) + Bluetooth 4.1 on SDMMC2 (`0x700B_0200`)
+#   Touch:     Capacitive multi-touchscreen controller on Tegra I2C3 (`0x7000_C500`)
+#   Input:     Left & Right Joy-Con Rail 16550 UARTs (`UART-B` @ 0x7000_6040, `UART-C` @ 0x7000_6200)
+
+[machine]
+id = "nintendo-switch-1"
+arch = "aarch64"
+target_cpu = "cortex-a57"
+form_factor = "tablet"
+extra_target_features = ""
+fingerprint_mode = "relaxed"
+fingerprint_blake3 = ""
+
+[cpu]
+cores = 4
+cache_line_bytes = 64
+page_size = 4096
+paging_levels = 4
+hugepages = ["2m"]
+timer = "arm-generic"
+irq_chip = "gicv2"
+iommu = "none"
+
+[cpu.topology]
+kernel_cores = [0]
+user_cores = [1, 2, 3]
+allow_exclusive_pinning = true
+
+[memory]
+numa_nodes = 1
+dma_coherent = true
+
+[boot]
+protocol = "uefi"
+firmware_table = "devicetree"
+console = ["serial", "gop"]
+
+[pcie]
+rebar_sparse_aperture = false
+virtual_mmio_bridge = true
+
+[[drivers.fixed]]
+name = "serial0"
+driver = "pl011-uart"
+bus = "mmio"
+base = 0x70006000
+
+[[drivers.fixed]]
+name = "gop0"
+driver = "uefi-gop"
+bus = "firmware"
+
+[[drivers.fixed]]
+name = "gpu0"
+driver = "tegra-gm20b"
+bus = "mmio"
+base = 0x57000000
+
+[[drivers.fixed]]
+name = "display0"
+driver = "tegra-dc"
+bus = "mmio"
+base = 0x54200000
+
+[[drivers.fixed]]
+name = "audio0"
+driver = "tegra-alc5639"
+bus = "mmio"
+base = 0x702D1000
+irq = 109
+
+[[drivers.fixed]]
+name = "power0"
+driver = "tegra-switch-pmic"
+bus = "i2c"
+base = 0x7000C000
+
+[[drivers.fixed]]
+name = "storage0"
+driver = "tegra-sdmmc"
+bus = "mmio"
+base = 0x700B0000
+mount = "/"
+
+[[drivers.fixed]]
+name = "wifi0"
+driver = "brcm-bcm4356"
+bus = "mmio"
+base = 0x700B0200
+iface = "wlan0"
+
+[[drivers.fixed]]
+name = "touch0"
+driver = "touch-hid"
+bus = "i2c"
+base = 0x7000C500
+
+[[drivers.fixed]]
+name = "joycon0"
+driver = "joycon-rail"
+bus = "mmio"
+base = 0x70006040
+
+[drivers.hotplug]
+classes = ["uefi-gop", "usb-xhci", "usb-hid", "usb-mass-storage"]
+
+[storage]
+root_fs = "dino-fs"
+nvme_per_core_queues = false
+
+[network]
+vpp_enabled = true
+protocol_studio_enabled = true
+hardware_offloads = ["checksum", "tso", "hw_flow"]
+
+[loom]
+enabled = true
+toolchain_rev = "loom-maxwell-sm53"
+
+[[loom.targets]]
+name = "gpu0"
+kind = "gpu"
+isa = "gm20b"
+
+[[loom.targets]]
+name = "cpu0"
+kind = "cpu"
+isa = "aarch64-cortex-a57"

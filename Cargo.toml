@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "forge/manifest",
+    "forge/probe",
+    "forge/codegen",
+]
+exclude = [
+    "boot",
+    "kernel",
+    "drivers",
+    "runtime",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+blake3 = "1"
+anyhow = "1"

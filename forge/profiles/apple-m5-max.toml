@@ -1,0 +1,157 @@
+schema_version = 1
+
+# Hardware-specialized DinoForgeOS manifest for Apple MacBook Pro (M5 Max):
+#   SoC:       Apple M5 Max (18-core CPU: 6 Super Cores + 12 Performance Cores, 16 KiB pages)
+#   GPU:       Apple M5 Max 40-core AGX GPU (32-wide SIMDgroup, hardware ray tracing, unified memory)
+#   NPU:       Apple M5 Max 16-Core Neural Engine (ANE over RTKit v12 + GPU neural co-scheduling)
+#   Security:  Apple Secure Enclave Processor (SEP over AKF RTKit v12 + ARMv8.3 PAC/BTI) + Touch ID
+#   Storage:   Apple ANS2 Internal NVMe (64-tag NVMMU Linear SQ over RTKit v12, 4 KiB LBA)
+#   Display:   Liquid Retina XDR 120 Hz ProMotion (Apple DCP over RTKit v12, 1600 nits HDR)
+#   Audio:     Apple MCA + 6x TAS2764 Smart Amps + 3-Mic Studio Array
+#   Power:     Apple SMC over RTKit v12 (140W MagSafe/USB-C PD + dual-fan thermal curves)
+#   Input:     Apple SPI HID (Internal Keyboard + Force Touch 10-finger Multi-Touch Trackpad)
+#   Camera:    Apple ISP over RTKit v12 (12 MP Center Stage + Desk View)
+#   Wireless:  Apple N1 Custom Wi-Fi 7 (320 MHz MLO) + Bluetooth 6.0 + Thread
+#   I/O:       Apple Thunderbolt 5 / USB4 v2 NHI behind Apple DART IOMMU (80/120 Gb/s PAM3)
+
+[machine]
+id = "apple-m5-max"
+arch = "aarch64"
+target_cpu = "apple-m4"
+form_factor = "desktop"
+extra_target_features = ""
+fingerprint_mode = "relaxed"
+fingerprint_blake3 = ""
+
+[cpu]
+cores = 18
+cache_line_bytes = 128
+page_size = 16384
+paging_levels = 4
+hugepages = ["32m"]
+timer = "arm-generic"
+irq_chip = "apple-aic"
+iommu = "apple-dart"
+
+[cpu.topology]
+kernel_cores = [0, 1, 2, 3]
+user_cores = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+allow_exclusive_pinning = true
+
+[memory]
+numa_nodes = 1
+dma_coherent = true
+
+[boot]
+protocol = "uefi"
+firmware_table = "devicetree"
+console = ["gop"]
+
+[pcie]
+rebar_sparse_aperture = true
+virtual_mmio_bridge = true
+
+[[drivers.fixed]]
+name = "gop0"
+driver = "uefi-gop"
+bus = "firmware"
+
+[[drivers.fixed]]
+name = "gpu0"
+driver = "apple-m5-gpu"
+bus = "soc"
+
+[[drivers.fixed]]
+name = "npu0"
+driver = "apple-ane"
+bus = "soc"
+
+[[drivers.fixed]]
+name = "sec0"
+driver = "apple-sep"
+bus = "soc"
+
+[[drivers.fixed]]
+name = "storage0"
+driver = "apple-ans2"
+bus = "soc"
+mount = "/"
+
+[[drivers.fixed]]
+name = "wifi0"
+driver = "apple-n1"
+bus = "soc"
+iface = "wlan0"
+
+[[drivers.fixed]]
+name = "display0"
+driver = "apple-dcp"
+bus = "soc"
+
+[[drivers.fixed]]
+name = "audio0"
+driver = "apple-mca"
+bus = "soc"
+
+[[drivers.fixed]]
+name = "power0"
+driver = "apple-smc"
+bus = "soc"
+
+[[drivers.fixed]]
+name = "hid0"
+driver = "apple-spi-hid"
+bus = "soc"
+
+[[drivers.fixed]]
+name = "cam0"
+driver = "apple-isp"
+bus = "soc"
+
+[[drivers.fixed]]
+name = "fp0"
+driver = "apple-touch-id"
+bus = "soc"
+
+[[drivers.fixed]]
+name = "usb4_0"
+driver = "usb4"
+bus = "soc"
+
+[drivers.hotplug]
+classes = [
+    "uefi-gop",
+    "usb-xhci",
+    "usb4-v2",
+    "thunderbolt-5",
+    "usb-hid",
+    "usb-mass-storage",
+]
+
+[storage]
+root_fs = "dino-fs"
+nvme_per_core_queues = true
+
+[network]
+vpp_enabled = true
+protocol_studio_enabled = true
+hardware_offloads = ["checksum", "tso", "rss"]
+
+[loom]
+enabled = true
+toolchain_rev = "local"
+
+[[loom.targets]]
+name = "gpu0"
+kind = "gpu"
+isa = "apple-m5-max-gpu"
+
+[[loom.targets]]
+name = "npu0"
+kind = "npu"
+isa = "apple-ane"
+
+[[loom.targets]]
+name = "cpu0"
+kind = "cpu"
+isa = "aarch64-apple-m5"

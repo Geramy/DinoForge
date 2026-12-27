@@ -1,0 +1,228 @@
+use crate::emitters::{DriverEmitter, MachineEmitPlan};
+use forge_manifest::MachineManifest;
+use std::path::Path;
+
+/// CRTP emitter for Networking (VirtIO-Net, Intel e1000e, Universal Eth, Wi-Fi),
+/// USB4/Thunderbolt, HID/Input (Apple SPI, Wacom S-Pen, Joy-Con Rail),
+/// Fingerprint biometrics, and Hardware Security (AMD PSP, Apple SEP).
+pub struct NetHidSecEmitter;
+
+impl DriverEmitter for NetHidSecEmitter {
+    fn emit(manifest: &MachineManifest, repo_root: &Path, plan: &mut MachineEmitPlan) {
+        emit_network(manifest, repo_root, plan);
+        emit_hid_and_biometrics(manifest, repo_root, plan);
+        emit_security_and_usb4(manifest, repo_root, plan);
+    }
+}
+
+fn emit_network(manifest: &MachineManifest, repo_root: &Path, plan: &mut MachineEmitPlan) {
+    let has_virtio_net = manifest.has_fixed_driver("virtio-net");
+    let has_e1000e =
+        manifest.has_fixed_driver("e1000e") || manifest.has_fixed_driver("intel-e1000e");
+    let has_eth_universal = manifest.has_fixed_driver("eth-universal");
+    let has_wifi_pci = manifest.has_fixed_driver("wifi-universal");
+    let has_apple_n1 = manifest.has_fixed_driver("apple-n1");
+    let has_qcom_wcn7851 = manifest.has_fixed_driver("qcom-wcn7851");
+    let has_brcm_bcm4356 = manifest.has_fixed_driver("brcm-bcm4356");
+    let has_wifi_universal =
+        has_wifi_pci || has_apple_n1 || has_qcom_wcn7851 || has_brcm_bcm4356;
+
+    plan.add_inventory_const("HAS_E1000E", has_e1000e);
+    plan.add_inventory_const("HAS_ETH_UNIVERSAL", has_eth_universal);
+    plan.add_inventory_const("HAS_WIFI_UNIVERSAL", has_wifi_universal);
+
+    if has_virtio_net || has_e1000e || has_eth_universal {
+        plan.add_dep("kernel-net", repo_root.join("kernel/net"));
+    }
+
+    if has_virtio_net {
+        plan.add_dep("drv-virtio-net", repo_root.join("drivers/net/virtio-net"));
+        plan.add_field(
+            "pub net0: Option<drv_virtio_net::VirtioNetDevice<TargetDma>>,",
+            "net0: None,",
+        );
+        plan.add_pci_bind(
+            "            if self.net0.is_none() && drv_virtio_net::VirtioNetHw::matches(d) {\n\
+             \x20               self.net0 = Some(drv_virtio_net::bind_engine::<TargetDma, _, _>(&mut ctx)?);\n\
+             \x20               bound_any = true;\n\
+             \x20           }",
+            true,
+        );
+    }
+
+    if has_e1000e {
+        plan.add_dep(
+            "drv-intel-e1000e",
+            repo_root.join("drivers/net/intel-e1000e"),
+        );
+        plan.add_field(
+            "pub e1000e0: Option<drv_intel_e1000e::IntelE1000eDevice<TargetDma>>,",
+            "e1000e0: None,",
+        );
+        plan.add_pci_bind(
+            "            if self.e1000e0.is_none() && drv_intel_e1000e::IntelE1000eHw::matches(d) {\n\
+             \x20               self.e1000e0 = Some(drv_intel_e1000e::bind_engine::<TargetDma, _, _>(&mut ctx)?);\n\
+             \x20               bound_any = true;\n\
+             \x20           }",
+            true,
+        );
+    }
+
+    if has_eth_universal {
+        plan.add_dep(
+            "drv-eth-universal",
+            repo_root.join("drivers/net/eth-universal"),
+        );
+        plan.add_field("pub eth0: Option<drv_eth_universal::EthPciDevice>,", "eth0: None,");
+        plan.add_pci_bind(
+            "            if self.eth0.is_none() && drv_eth_universal::EthPciDevice::matches_pci(d) {\n\
+             \x20               self.eth0 = Some(drv_eth_universal::EthPciDevice::bind(&mut ctx)?);\n\
+             \x20               bound_any = true;\n\
+             \x20           }",
+            false,
+        );
+    }
+
+    plan.primary_net_field = if has_virtio_net {
+        Some("net0")
+    } else if has_e1000e {
+        Some("e1000e0")
+    } else if has_eth_universal {
+        Some("eth0")
+    } else {
+        None
+    };
+
+    if has_wifi_universal {
+        plan.add_dep(
+            "drv-wifi-universal",
+            repo_root.join("drivers/net/wifi-universal"),
+        );
+        let init_expr = if has_wifi_pci {
+            plan.add_pci_bind(
+                "            if self.wifi0.is_none() && drv_wifi_universal::WifiPciDevice::matches_pci(d) {\n\
+                 \x20               self.wifi0 = Some(drv_wifi_universal::WifiPciDevice::bind(&mut ctx)?);\n\
+                 \x20               bound_any = true;\n\
+                 \x20           }",
+                false,
+            );
+            "wifi0: None,"
+        } else if has_apple_n1 {
+            "wifi0: Some(drv_wifi_universal::WifiPciDevice::new_detached(drv_wifi_universal::apple_n1_descriptor(), [0x02, 0xDF, 0x05, 0xA1, 0x00, 0x01])),"
+        } else if has_qcom_wcn7851 {
+            "wifi0: Some(drv_wifi_universal::WifiPciDevice::new_detached(drv_wifi_universal::qcom_wcn7851_descriptor(), [0x02, 0xDF, 0x87, 0x50, 0x00, 0x01])),"
+        } else {
+            "wifi0: Some(drv_wifi_universal::WifiPciDevice::new_detached(drv_wifi_universal::brcm_bcm4356_switch_descriptor(), [0x02, 0xDF, 0x43, 0x56, 0x00, 0x01])),"
+        };
+        plan.add_field(
+            "pub wifi0: Option<drv_wifi_universal::WifiPciDevice>,",
+            init_expr,
+        );
+    }
+}
+
+fn emit_hid_and_biometrics(
+    manifest: &MachineManifest,
+    repo_root: &Path,
+    plan: &mut MachineEmitPlan,
+) {
+    let has_apple_spi_hid = manifest.has_fixed_driver("apple-spi-hid");
+    let has_wacom_spen = manifest.has_fixed_driver("wacom-spen");
+    let has_joycon_rail = manifest.has_fixed_driver("joycon-rail");
+
+    plan.add_inventory_const("HAS_JOYCON_RAIL", has_joycon_rail);
+
+    if has_apple_spi_hid || has_wacom_spen || has_joycon_rail {
+        plan.add_dep("drv-touch-hid", repo_root.join("drivers/input/touch-hid"));
+    }
+    if has_apple_spi_hid {
+        plan.add_field(
+            "pub hid0: kernel_driver_kit::hid_crtp::HidEngine<drv_touch_hid::AppleSpiHidHw>,",
+            "hid0: kernel_driver_kit::hid_crtp::HidEngine::new(drv_touch_hid::AppleSpiHidHw::new(None)),",
+        );
+    }
+    if has_wacom_spen {
+        plan.add_field(
+            "pub spen0: kernel_driver_kit::hid_crtp::HidEngine<drv_touch_hid::WacomSpenHw>,",
+            "spen0: kernel_driver_kit::hid_crtp::HidEngine::new(drv_touch_hid::WacomSpenHw::new(None)),",
+        );
+    }
+    if has_joycon_rail {
+        plan.add_field(
+            "pub joycon0: drv_touch_hid::JoyConRailDevice,",
+            "joycon0: drv_touch_hid::open_joycon_rail(None, None),",
+        );
+    }
+
+    let fp_descriptor: Option<&'static str> = if manifest.has_fixed_driver("qcom-3d-sonic-gen2") {
+        Some("QCOM_3D_SONIC_GEN2_SM8750")
+    } else if manifest.has_fixed_driver("apple-touch-id") {
+        Some("APPLE_TOUCH_ID_M5")
+    } else if manifest.has_fixed_driver("goodix-fp") {
+        Some("GOODIX_OPTICAL_SM7635")
+    } else {
+        None
+    };
+
+    if let Some(fp_desc) = fp_descriptor {
+        plan.add_dep("drv-goodix-fp", repo_root.join("drivers/sec/goodix-fp"));
+        plan.add_field(
+            "pub fp0: drv_goodix_fp::GoodixFpEngine<drv_goodix_fp::UniversalFpHw>,",
+            format!(
+                "fp0: drv_goodix_fp::GoodixFpEngine::new(drv_goodix_fp::UniversalFpHw::new(&drv_goodix_fp::{fp_desc}, None), &[0xDF; 32]),"
+            ),
+        );
+    }
+}
+
+fn emit_security_and_usb4(
+    manifest: &MachineManifest,
+    repo_root: &Path,
+    plan: &mut MachineEmitPlan,
+) {
+    let has_amd_psp = manifest.has_fixed_driver("amd-psp");
+    let has_apple_sep = manifest.has_fixed_driver("apple-sep");
+    let has_usb4 = manifest.has_fixed_driver("usb4");
+    let usb4_is_pci = manifest
+        .fixed_driver("usb4")
+        .map(|d| d.bus == "pci" || d.bus == "pcie")
+        .unwrap_or(false);
+
+    plan.add_inventory_const("HAS_USB4", has_usb4);
+
+    if has_amd_psp {
+        plan.add_dep("drv-sec-amd-psp", repo_root.join("drivers/sec/amd-psp"));
+        plan.add_field(
+            "pub sec0: drv_sec_amd_psp::AmdPspDevice,",
+            "sec0: drv_sec_amd_psp::new_amd_psp_engine(None, 51),",
+        );
+    }
+    if has_apple_sep {
+        plan.add_dep("drv-sec-apple-sep", repo_root.join("drivers/sec/apple-sep"));
+        if !has_amd_psp {
+            plan.add_field(
+                "pub sec0: drv_sec_apple_sep::AppleSepDevice,",
+                "sec0: drv_sec_apple_sep::new_apple_sep_engine(None),",
+            );
+        }
+    }
+
+    if has_usb4 {
+        plan.add_dep("drv-usb4", repo_root.join("drivers/bus/usb4"));
+        let init_expr = if manifest.has_fixed_driver("apple-m5-gpu") {
+            "usb4_0: drv_usb4::new_apple_m5_tb5_manager(),"
+        } else {
+            "usb4_0: drv_usb4::new_amd_strix_halo_manager(),"
+        };
+        plan.add_field("pub usb4_0: drv_usb4::Usb4Controller,", init_expr);
+        if usb4_is_pci {
+            plan.add_pci_bind(
+                "            if !self.usb4_0.hw.is_hw_bound() && drv_usb4::Usb4NhiHw::matches_pci(d) {\n\
+                 \x20               self.usb4_0 = kernel_driver_kit::usb4_crtp::Usb4ConnectionManager::new(drv_usb4::Usb4NhiHw::bind(&mut ctx)?);\n\
+                 \x20               bound_any = true;\n\
+                 \x20           }",
+                false,
+            );
+        }
+    }
+}

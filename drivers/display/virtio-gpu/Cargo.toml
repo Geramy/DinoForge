@@ -1,0 +1,10 @@
+[package]
+name = "drv-virtio-gpu"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drv-pci = { path = "../../bus/pci" }
+kernel-driver-kit = { path = "../../../kernel/driver-kit" }
+kernel-hal = { path = "../../../kernel/hal" }

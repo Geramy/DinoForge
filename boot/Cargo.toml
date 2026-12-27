@@ -1,0 +1,21 @@
+[package]
+name = "dinoforge-boot"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[dependencies]
+r-efi = "5"
+blake3 = { version = "1", default-features = false, features = ["pure"] }
+runtime-abi = { path = "../runtime/abi" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

@@ -1,0 +1,10 @@
+[package]
+name = "kernel-driver-kit"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drv-pci = { path = "../../drivers/bus/pci" }
+kernel-hal = { path = "../hal" }
+kernel-net = { path = "../net" }

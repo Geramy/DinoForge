@@ -1,0 +1,24 @@
+#![no_std]
+
+//! Modern VirtIO 1.0+ PCI MMIO GPU driver (`virtio-gpu-pci`, PCI `0x1AF4:0x1050`)
+//! implementing the CRTP `DriverMeta` + `PciDriverHw` pattern over `VirtioPciTransport`.
+
+pub mod device;
+pub mod protocol;
+
+pub use device::VirtioGpuHw;
+pub use protocol::{
+    AttachBackingSingle, DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH,
+    VIRTIO_GPU_CMD_GET_DISPLAY_INFO, VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING,
+    VIRTIO_GPU_CMD_RESOURCE_CREATE_2D, VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING,
+    VIRTIO_GPU_CMD_RESOURCE_FLUSH, VIRTIO_GPU_CMD_RESOURCE_UNREF, VIRTIO_GPU_CMD_SET_SCANOUT,
+    VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D, VIRTIO_GPU_FORMAT_A8B8G8R8_UNORM,
+    VIRTIO_GPU_FORMAT_A8R8G8B8_UNORM, VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM,
+    VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM, VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM,
+    VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM, VIRTIO_GPU_FORMAT_X8B8G8R8_UNORM,
+    VIRTIO_GPU_FORMAT_X8R8G8B8_UNORM, VIRTIO_GPU_MAX_SCANOUTS, VIRTIO_GPU_RESP_ERR_UNSPEC,
+    VIRTIO_GPU_RESP_OK_DISPLAY_INFO, VIRTIO_GPU_RESP_OK_NODATA, VirtioGpuCtrlHdr,
+    VirtioGpuDisplayOne, VirtioGpuMemEntry, VirtioGpuRect, VirtioGpuResourceAttachBacking,
+    VirtioGpuResourceCreate2d, VirtioGpuResourceFlush, VirtioGpuRespDisplayInfo,
+    VirtioGpuSetScanout, VirtioGpuTransferToHost2d, select_display_dimensions,
+};

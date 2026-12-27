@@ -1,0 +1,9 @@
+[package]
+name = "drv-touch-hid"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kernel-driver-kit = { path = "../../../kernel/driver-kit" }
+kernel-hal = { path = "../../../kernel/hal" }
+runtime-abi = { path = "../../../runtime/abi" }

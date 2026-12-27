@@ -1,0 +1,153 @@
+schema_version = 1
+
+# Hardware-specialized DinoForgeOS manifest probed directly from physical
+# Motorola Edge 70 Fusion (`marvel` / `marvel_g`, serial ZY22MNF2TL, CID 0x0032):
+#   SoC:     Qualcomm Snapdragon 7s Gen 3 (SM7635 / platform `volcano`)
+#   CPUs:    4x Cortex-A520 (0xd80) + 4x Cortex-A720 (0xd81), ARMv9.2-A (PAC/BTI/BF16/I8MM/SHA3)
+#   RAM:     8 GiB LPDDR5X (7,649,832 KiB usable)
+#   Display: 1272x2772 @ 144 Hz pOLED (MDSS MDP @ 0x0AE0_0000, DSI0 @ 0x0AE9_4000)
+#   Touch:   Goodix (`goodix_ts`) on Qualcomm QUPv3 GENI (`0x00A8_4000`)
+#   GPU:     Qualcomm Adreno 810 (`kgsl-3d0` @ 0x03D0_0000, `kgsl-smmu` @ 0x03DA_0000)
+#   Cameras: Spectra CamSS (`0x0AC1_3000`: Rear Main 50MP LYT-710 + Rear 13MP UW/Macro + Front 32MP + Dual-Back)
+#   Audio:   LPASS ADSP + Dual WSA883x/884x Speakers + Dual PDM Mics + Voice Call Bridge
+#   Biometric: Goodix Under-Display Optical Fingerprint (QUPv3 SPI @ 0x00A8_0000 + ldob13)
+#   NFC/eSE: NXP SN220 / SN110T NFC + eSE (QUPv3 I2C @ 0x00A9_4000, addr 0x28, NCI v2.0 / EMV Tap-to-Pay)
+#   Power:   PMIC GLink + 68W TurboPower + 5 System Power Modes + LRA Haptics + Buttons
+#   Storage: UFS (`ufshc` @ 0x01D8_4000, A/B slots _a/_b)
+#   Wi-Fi:   Qualcomm WCN6450 Wi-Fi 6E @ 0x1711_0040
+#   Nearby:  Qualcomm WCN6450 BLE 5.4 HCI + IEEE 802.15.4z UWB (UCI v2.0) + Wi-Fi Aware (NAN)
+#   Modem:   Qualcomm M7635 5G/LTE (`qcom,ipa` @ 0x03E0_0000, Dual SIM + eSIM, Voice/SMS/Data)
+
+[machine]
+id = "moto-edge70-fusion"
+arch = "aarch64"
+target_cpu = "cortex-a720"
+form_factor = "phone"
+extra_target_features = "-sve,-sve2"
+fingerprint_mode = "relaxed"
+fingerprint_blake3 = ""
+
+[cpu]
+cores = 8
+cache_line_bytes = 64
+page_size = 4096
+paging_levels = 4
+hugepages = ["2m"]
+timer = "arm-generic"
+irq_chip = "gicv3"
+iommu = "smmuv3"
+
+[cpu.topology]
+kernel_cores = [0]
+user_cores = [1, 2, 3, 4, 5, 6, 7]
+allow_exclusive_pinning = true
+
+[memory]
+numa_nodes = 1
+dma_coherent = true
+
+[boot]
+protocol = "uefi"
+firmware_table = "devicetree"
+console = ["serial", "gop"]
+
+[pcie]
+rebar_sparse_aperture = false
+virtual_mmio_bridge = true
+
+[[drivers.fixed]]
+name = "serial0"
+driver = "pl011-uart"
+bus = "mmio"
+base = 0x00A84000
+
+[[drivers.fixed]]
+name = "gop0"
+driver = "uefi-gop"
+bus = "firmware"
+
+[[drivers.fixed]]
+name = "touch0"
+driver = "touch-hid"
+bus = "mmio"
+base = 0x00A84000
+
+[[drivers.fixed]]
+name = "gpu0"
+driver = "adreno810"
+bus = "mmio"
+base = 0x03D00000
+
+[[drivers.fixed]]
+name = "cam0"
+driver = "qcom-camss"
+bus = "mmio"
+base = 0x0AC13000
+
+[[drivers.fixed]]
+name = "audio0"
+driver = "qcom-lpass"
+bus = "mmio"
+base = 0x03000000
+
+[[drivers.fixed]]
+name = "fp0"
+driver = "goodix-fp"
+bus = "mmio"
+base = 0x00A80000
+
+[[drivers.fixed]]
+name = "nfc0"
+driver = "nfc-tap"
+bus = "mmio"
+base = 0x00A94000
+
+[[drivers.fixed]]
+name = "pmic0"
+driver = "qcom-pmic"
+bus = "mmio"
+base = 0x17A00000
+
+[[drivers.fixed]]
+name = "modem0"
+driver = "qcom-modem"
+bus = "mmio"
+base = 0x03E00000
+
+[[drivers.fixed]]
+name = "wifi0"
+driver = "wifi-universal"
+bus = "mmio"
+base = 0x17110040
+
+[[drivers.fixed]]
+name = "nearby0"
+driver = "nearby-radio"
+bus = "mmio"
+base = 0x17110040
+
+[drivers.hotplug]
+classes = ["uefi-gop", "usb-xhci", "usb-hid", "usb-mass-storage"]
+
+[storage]
+root_fs = "dino-fs"
+nvme_per_core_queues = false
+
+[network]
+vpp_enabled = true
+protocol_studio_enabled = true
+hardware_offloads = ["checksum", "tso", "hw_flow"]
+
+[loom]
+enabled = true
+toolchain_rev = "hrx-adreno_810"
+
+[[loom.targets]]
+name = "gpu0"
+kind = "gpu"
+isa = "adreno_810"
+
+[[loom.targets]]
+name = "cpu0"
+kind = "cpu"
+isa = "aarch64-cortex-a720"

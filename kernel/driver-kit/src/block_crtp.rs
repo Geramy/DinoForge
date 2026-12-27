@@ -1,0 +1,126 @@
+use crate::DriverMeta;
+use core::marker::PhantomData;
+use kernel_hal::{BlockDevice, DmaCoherency, HalError, VirtAddr};
+
+/// CRTP leaf trait for block storage controllers (`virtio-blk`, `nvme`, `usb-mass-storage`).
+pub trait BlockHw: DriverMeta {
+    fn hw_sector_size(&self) -> u32;
+    fn hw_sector_count(&self) -> u64;
+    fn hw_read_sector(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), HalError>;
+    fn hw_write_sector(&mut self, lba: u64, buf: &[u8]) -> Result<(), HalError>;
+    fn hw_flush(&mut self) -> Result<(), HalError> {
+        Ok(())
+    }
+
+    /// Optional virtual address of the controller's real DMA bounce buffer (if the leaf copies
+    /// between caller buffers and an internal DMA frame).
+    fn hw_dma_buf_virt(&self) -> Option<VirtAddr> {
+        None
+    }
+
+    /// Sector read with compile-time zero-cost `DmaCoherency` maintenance applied to the real DMA
+    /// buffer. Leaf drivers with internal DMA bounce buffers override this to invalidate their
+    /// bounce buffer after DMA completion and before copying to `buf`.
+    fn hw_read_sector_with_dma<D: DmaCoherency>(
+        &mut self,
+        lba: u64,
+        buf: &mut [u8],
+    ) -> Result<(), HalError> {
+        let ssz = self.hw_sector_size() as usize;
+        if let Some(dma_va) = self.hw_dma_buf_virt() {
+            D::invalidate_from_device(dma_va, ssz);
+        }
+        self.hw_read_sector(lba, buf)?;
+        let target = self
+            .hw_dma_buf_virt()
+            .unwrap_or_else(|| VirtAddr::new(buf.as_ptr() as u64));
+        D::invalidate_from_device(target, ssz);
+        Ok(())
+    }
+
+    /// Sector write with compile-time zero-cost `DmaCoherency` maintenance applied to the real DMA
+    /// buffer. Leaf drivers with internal DMA bounce buffers override this to clean their bounce
+    /// buffer after copying from `buf` and before ringing the hardware doorbell.
+    fn hw_write_sector_with_dma<D: DmaCoherency>(
+        &mut self,
+        lba: u64,
+        buf: &[u8],
+    ) -> Result<(), HalError> {
+        let ssz = self.hw_sector_size() as usize;
+        let target = self
+            .hw_dma_buf_virt()
+            .unwrap_or_else(|| VirtAddr::new(buf.as_ptr() as u64));
+        D::clean_for_device(target, ssz);
+        self.hw_write_sector(lba, buf)
+    }
+}
+
+/// CRTP base engine providing bounds validation, compile-time zero-cost `DmaCoherency`,
+/// flush barriers, and I/O counters for any `BlockHw` controller.
+pub struct BlockEngine<H: BlockHw, D: DmaCoherency> {
+    pub hw: H,
+    reads: u64,
+    writes: u64,
+    flushes: u64,
+    _dma: PhantomData<D>,
+}
+
+impl<H: BlockHw, D: DmaCoherency> BlockEngine<H, D> {
+    pub const fn new(hw: H) -> Self {
+        Self {
+            hw,
+            reads: 0,
+            writes: 0,
+            flushes: 0,
+            _dma: PhantomData,
+        }
+    }
+
+    pub fn stats(&self) -> (u64, u64) {
+        (self.reads, self.writes)
+    }
+
+    pub fn flush_count(&self) -> u64 {
+        self.flushes
+    }
+
+    pub fn flush(&mut self) -> Result<(), HalError> {
+        self.hw.hw_flush()?;
+        self.flushes = self.flushes.saturating_add(1);
+        Ok(())
+    }
+}
+
+impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
+    fn sector_size(&self) -> u32 {
+        self.hw.hw_sector_size()
+    }
+
+    fn sector_count(&self) -> u64 {
+        self.hw.hw_sector_count()
+    }
+
+    fn read_sector(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), HalError> {
+        let ssz = self.hw.hw_sector_size() as usize;
+        if ssz == 0 || buf.len() < ssz || lba >= self.hw.hw_sector_count() {
+            return Err(HalError::InvalidAlignment);
+        }
+        self.hw.hw_read_sector_with_dma::<D>(lba, buf)?;
+        self.reads = self.reads.saturating_add(1);
+        Ok(())
+    }
+
+    fn write_sector(&mut self, lba: u64, buf: &[u8]) -> Result<(), HalError> {
+        let ssz = self.hw.hw_sector_size() as usize;
+        if ssz == 0 || buf.len() < ssz || lba >= self.hw.hw_sector_count() {
+            return Err(HalError::InvalidAlignment);
+        }
+        self.hw.hw_write_sector_with_dma::<D>(lba, buf)?;
+        self.writes = self.writes.saturating_add(1);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), HalError> {
+        BlockEngine::flush(self)
+    }
+}

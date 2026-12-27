@@ -1,0 +1,37 @@
+[package]
+name = "kernel-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drv-accel-rocjitsu = { path = "../../drivers/accel/rocjitsu-sim" }
+drv-adreno810 = { path = "../../drivers/accel/adreno810" }
+drv-amdgpu = { path = "../../drivers/accel/amdgpu" }
+drv-eth-universal = { path = "../../drivers/net/eth-universal" }
+drv-goodix-fp = { path = "../../drivers/sec/goodix-fp" }
+drv-intel-e1000e = { path = "../../drivers/net/intel-e1000e" }
+drv-iommu = { path = "../../drivers/bus/iommu" }
+drv-nearby-radio = { path = "../../drivers/net/nearby-radio" }
+drv-nfc-tap = { path = "../../drivers/sec/nfc-tap" }
+drv-nvme = { path = "../../drivers/storage/nvme" }
+drv-pci = { path = "../../drivers/bus/pci" }
+drv-qcom-camss = { path = "../../drivers/camera/qcom-camss" }
+drv-qcom-lpass = { path = "../../drivers/audio/qcom-lpass" }
+drv-qcom-modem = { path = "../../drivers/net/qcom-modem" }
+drv-qcom-pmic = { path = "../../drivers/power/qcom-pmic" }
+drv-sec-amd-psp = { path = "../../drivers/sec/amd-psp" }
+drv-sec-apple-sep = { path = "../../drivers/sec/apple-sep" }
+drv-sec-tpm2 = { path = "../../drivers/sec/tpm2" }
+drv-usb-xhci = { path = "../../drivers/bus/usb-xhci" }
+drv-usb4 = { path = "../../drivers/bus/usb4" }
+drv-virtio-gpu = { path = "../../drivers/display/virtio-gpu" }
+drv-virtio-input = { path = "../../drivers/input/virtio-input" }
+drv-touch-hid = { path = "../../drivers/input/touch-hid" }
+drv-wifi-universal = { path = "../../drivers/net/wifi-universal" }
+kernel-dino-fs = { path = "../fs/dino-fs" }
+kernel-driver-kit = { path = "../driver-kit" }
+kernel-hal = { path = "../hal" }
+kernel-net = { path = "../net" }
+runtime-abi = { path = "../../runtime/abi" }
+runtime-loom-gfx = { path = "../../runtime/loom-gfx" }

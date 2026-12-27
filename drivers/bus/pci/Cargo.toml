@@ -1,0 +1,9 @@
+[package]
+name = "drv-pci"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+kernel-hal = { path = "../../../kernel/hal" }
+runtime-abi = { path = "../../../runtime/abi" }

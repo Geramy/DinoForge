@@ -1,0 +1,194 @@
+schema_version = 1
+
+# Hardware-specialized DinoForgeOS manifest for Samsung Galaxy S25 Ultra (SM-S938W / SM-S938B):
+#
+# BOOTLOADER NOTE:
+#   SM-S938W (North American / Canadian carrier & unlocked SKUs) ships with Samsung's locked
+#   S-Boot bootloader (no OEM Unlock toggle in Developer Options). The international SM-S938B
+#   variant shares identical SM8750-AC silicon and peripherals and supports unlocked booting
+#   of the packed AOSP boot.img v4 image produced by `xtask build --profile samsung-s25-ultra-sm-s938w`.
+#
+# Hardware Specification:
+#   SoC:       Qualcomm Snapdragon 8 Elite for Galaxy (SM8750-AC, 3 nm)
+#   CPUs:      8x Qualcomm Oryon ARMv9.2-A cores (2x 4.47 GHz Prime + 6x 3.53 GHz Performance)
+#   GPU:       Qualcomm Adreno 830 @ 1200 MHz (3-slice, 12 SP, 1536 ALUs, hardware ray tracing,
+#              `kgsl-3d0` @ 0x03D0_0000, `kgsl-smmu` @ 0x03DA_0000)
+#   NPU:       Qualcomm Hexagon v79 NPU (FastRPC/NSP, INT4/INT8/FP16 tensor acceleration)
+#   RAM:       12 GiB LPDDR5X unified memory
+#   Display:   Dynamic AMOLED 2X 1440x3120 1-120 Hz LTPO 2600 nits (MDSS MDP @ 0x0AE0_0000)
+#   Cameras:   Spectra CamSS (`0x0AC1_3000`): Quad-Rear (200MP ISOCELL HP2 Main + 50MP 5x Periscope
+#              + 10MP 3x Telephoto + 50MP Ultrawide) + 12MP Front Dual-Pixel AF
+#   Wi-Fi/BT:  Qualcomm FastConnect 7900 WCN7851 Wi-Fi 7 (320 MHz MLO) + Bluetooth 5.4 + UWB
+#   Modem:     Qualcomm Snapdragon X80 5G Modem-RF (`qcom,ipa` @ 0x03E0_0000, Dual SIM + eSIM)
+#   Storage:   UFS 4.0 (`ufshc` @ 0x01D8_4000, MIPI M-PHY HS-Gear5 2-lane 4200 MB/s, MCQ + ICE)
+#   Touch:     Capacitive multi-touch HID controller on QUPv3 GENI (`0x00A8_4000`)
+#   Stylus:    Wacom S-Pen EMR digitizer (QUPv3 GENI I2C @ 0x00A9_0000, addr 0x56, 4096-level)
+#   Biometric: Qualcomm 3D Sonic Gen 2 Under-Display Ultrasonic Fingerprint (SPI/QSEE @ 0x00A8_0000)
+#   NFC/eSE:   NXP NFC + eSE (QUPv3 I2C @ 0x00A9_4000, NCI v2.0 / EMV Tap-to-Pay)
+#   Audio:     Qualcomm SM8750 LPASS ADSP + Stereo Smart Amps + Dual PDM Mics + Voice Call Bridge
+#   Power:     Qualcomm SM8750 PMIC GLink + 45W Super Fast Charging 2.0 + Qi2 Wireless + LRA Haptics
+
+[machine]
+id = "samsung-s25-ultra-sm-s938w"
+arch = "aarch64"
+target_cpu = "cortex-a720"
+form_factor = "phone"
+extra_target_features = "-sve,-sve2"
+fingerprint_mode = "relaxed"
+fingerprint_blake3 = ""
+
+[cpu]
+cores = 8
+cache_line_bytes = 64
+page_size = 4096
+paging_levels = 4
+hugepages = ["2m"]
+timer = "arm-generic"
+irq_chip = "gicv3"
+iommu = "smmuv3"
+
+[cpu.topology]
+kernel_cores = [0]
+user_cores = [1, 2, 3, 4, 5, 6, 7]
+allow_exclusive_pinning = true
+
+[memory]
+numa_nodes = 1
+dma_coherent = true
+
+[boot]
+protocol = "uefi"
+firmware_table = "devicetree"
+console = ["serial", "gop"]
+
+[pcie]
+rebar_sparse_aperture = false
+virtual_mmio_bridge = true
+
+[[drivers.fixed]]
+name = "serial0"
+driver = "pl011-uart"
+bus = "mmio"
+base = 0x00A84000
+
+[[drivers.fixed]]
+name = "gop0"
+driver = "uefi-gop"
+bus = "firmware"
+
+[[drivers.fixed]]
+name = "touch0"
+driver = "touch-hid"
+bus = "mmio"
+base = 0x00A84000
+
+[[drivers.fixed]]
+name = "spen0"
+driver = "wacom-spen"
+bus = "mmio"
+base = 0x00A90000
+
+[[drivers.fixed]]
+name = "gpu0"
+driver = "adreno830"
+bus = "mmio"
+base = 0x03D00000
+
+[[drivers.fixed]]
+name = "npu0"
+driver = "qcom-hexagon-v79"
+bus = "mmio"
+base = 0x30000000
+
+[[drivers.fixed]]
+name = "display0"
+driver = "samsung-s25-ultra-mdss"
+bus = "mmio"
+base = 0x0AE00000
+
+[[drivers.fixed]]
+name = "cam0"
+driver = "samsung-s25-ultra-camss"
+bus = "mmio"
+base = 0x0AC13000
+
+[[drivers.fixed]]
+name = "audio0"
+driver = "qcom-sm8750-lpass"
+bus = "mmio"
+base = 0x03000000
+
+[[drivers.fixed]]
+name = "power0"
+driver = "qcom-sm8750-pmic"
+bus = "mmio"
+base = 0x17A00000
+
+[[drivers.fixed]]
+name = "storage0"
+driver = "ufs4"
+bus = "mmio"
+base = 0x01D84000
+mount = "/"
+
+[[drivers.fixed]]
+name = "fp0"
+driver = "qcom-3d-sonic-gen2"
+bus = "mmio"
+base = 0x00A80000
+
+[[drivers.fixed]]
+name = "nfc0"
+driver = "nfc-tap"
+bus = "mmio"
+base = 0x00A94000
+
+[[drivers.fixed]]
+name = "modem0"
+driver = "qcom-modem"
+bus = "mmio"
+base = 0x03E00000
+
+[[drivers.fixed]]
+name = "wifi0"
+driver = "qcom-wcn7851"
+bus = "mmio"
+base = 0x17110040
+iface = "wlan0"
+
+[[drivers.fixed]]
+name = "nearby0"
+driver = "nearby-radio"
+bus = "mmio"
+base = 0x17110040
+
+[drivers.hotplug]
+classes = ["uefi-gop", "usb-xhci", "usb-hid", "usb-mass-storage"]
+
+[storage]
+root_fs = "dino-fs"
+nvme_per_core_queues = false
+
+[network]
+vpp_enabled = true
+protocol_studio_enabled = true
+hardware_offloads = ["checksum", "tso", "hw_flow"]
+
+[loom]
+enabled = true
+toolchain_rev = "hrx-adreno_830"
+
+[[loom.targets]]
+name = "gpu0"
+kind = "gpu"
+isa = "adreno_830"
+
+[[loom.targets]]
+name = "npu0"
+kind = "npu"
+isa = "qcom-hexagon-v79"
+
+[[loom.targets]]
+name = "cpu0"
+kind = "cpu"
+isa = "aarch64-oryon"

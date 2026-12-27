@@ -1,0 +1,76 @@
+schema_version = 1
+
+[machine]
+id = "android-arm64-phone"
+arch = "aarch64"
+target_cpu = "cortex-a76"
+extra_target_features = ""
+fingerprint_mode = "relaxed"
+fingerprint_blake3 = ""
+
+[cpu]
+cores = 8
+cache_line_bytes = 64
+page_size = 4096
+paging_levels = 4
+hugepages = ["2m"]
+timer = "arm-generic"
+irq_chip = "gicv3"
+iommu = "smmuv3"
+
+[cpu.topology]
+kernel_cores = [0]
+user_cores = [1, 2, 3, 4, 5, 6, 7]
+allow_exclusive_pinning = true
+
+[memory]
+numa_nodes = 1
+dma_coherent = true
+
+[boot]
+protocol = "uefi"
+firmware_table = "devicetree"
+console = ["serial", "gop"]
+
+[pcie]
+rebar_sparse_aperture = false
+virtual_mmio_bridge = true
+
+[[drivers.fixed]]
+name = "serial0"
+driver = "pl011-uart"
+bus = "mmio"
+base = 0x09000000
+
+[[drivers.fixed]]
+name = "gop0"
+driver = "uefi-gop"
+bus = "firmware"
+
+[[drivers.fixed]]
+name = "touch0"
+driver = "touch-hid"
+bus = "mmio"
+base = 0x00A90000
+
+[[drivers.fixed]]
+name = "gpu0"
+driver = "rocjitsu-sim"
+bus = "virtual"
+
+[drivers.hotplug]
+classes = ["uefi-gop", "usb-xhci", "usb-hid", "usb-mass-storage"]
+
+[storage]
+root_fs = "dino-fs"
+nvme_per_core_queues = false
+
+[network]
+vpp_enabled = true
+protocol_studio_enabled = true
+hardware_offloads = ["checksum", "tso"]
+
+[loom]
+enabled = false
+toolchain_rev = ""
+targets = []
