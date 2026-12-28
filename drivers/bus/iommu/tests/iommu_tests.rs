@@ -39,10 +39,11 @@ impl ArenaAllocator {
     }
 
     fn hhdm_offset(&self) -> u64 {
-        // Identity-mapped arena: physical addresses returned by alloc_frame are virtual pointers
-        // with hhdm_offset = 0 (we keep `mem` alive for the test lifetime).
+        // Simulated physical RAM starts at 0x0010_0000 (16 KiB-aligned low PA, valid under
+        // 40-bit Apple DART, 48-bit SMMUv3, and 52-bit AMD-Vi masks on both macOS and Linux).
+        // `hhdm_offset.wrapping_add(pa)` maps every simulated PA back to our host heap buffer!
         let _ = &self.mem;
-        0
+        (self.base_aligned as u64).wrapping_sub(0x0010_0000)
     }
 }
 
@@ -51,7 +52,7 @@ impl FrameAllocator for ArenaAllocator {
         if self.next_page >= self.total_pages {
             return None;
         }
-        let addr = (self.base_aligned + self.next_page * PAGE_SIZE_4K) as u64;
+        let addr = 0x0010_0000u64 + (self.next_page * PAGE_SIZE_4K) as u64;
         self.next_page += 1;
         Some(PhysAddr::new(addr))
     }
@@ -63,7 +64,7 @@ impl FrameAllocator for ArenaAllocator {
         if start + count > self.total_pages {
             return None;
         }
-        let addr = (self.base_aligned + start * PAGE_SIZE_4K) as u64;
+        let addr = 0x0010_0000u64 + (start * PAGE_SIZE_4K) as u64;
         self.next_page = start + count;
         Some(PhysAddr::new(addr))
     }
