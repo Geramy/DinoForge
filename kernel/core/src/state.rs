@@ -1,8 +1,10 @@
 //! Global kernel state, IRQ wake registry, scheduler/channel statics, and shared helpers.
 
 use crate::cap::{CapTable, ChannelTable};
+use crate::demand_elf::DemandAddressSpace;
 use crate::elf_audit::StaticAuditReport;
 use crate::mm::frame::BitmapFrameAllocator;
+use crate::pipe::PipeTable;
 use crate::sandbox::{PendingConsentQueue, SandboxContext};
 use crate::sched::{CoreTopology, KernelSchedCtx, Scheduler, Tid};
 use crate::sync::SpinLock;
@@ -49,6 +51,40 @@ pub static SCHEDULER: SpinLock<Scheduler<KernelSchedCtx>> = SpinLock::new(Schedu
 
 /// Global bounded kernel IPC channel table backing `SyscallNr::Channel{Create,Send,Recv}`.
 pub static CHANNELS: SpinLock<ChannelTable> = SpinLock::new(ChannelTable::new());
+
+/// Global bounded kernel ring-buffer pipe table backing `SyscallNr::PipeCreate` + `Fs{Read,Write,Close}`.
+pub static PIPES: SpinLock<PipeTable> = SpinLock::new(PipeTable::new());
+
+pub const MAX_CHILD_PROCS: usize = 32;
+pub const MAX_USER_THREADS: usize = 32;
+
+/// Recorded child process status for `SyscallNr::TaskSpawnEx` / `SyscallNr::TaskWait`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildProcRecord {
+    pub pid: u32,
+    pub exited: bool,
+    pub exit_code: isize,
+}
+
+/// Shared-address-space userspace thread record for `SyscallNr::ThreadCreate` / `ThreadJoin`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserThreadRecord {
+    pub tid: u32,
+    pub entry_pc: u64,
+    pub stack_top: u64,
+    pub tls_ptr: u64,
+    pub arg: u64,
+    pub exited: bool,
+    pub exit_value: isize,
+}
+
+/// Registered userspace fault/signal trampoline for `SyscallNr::FaultHandlerRegister`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FaultHandlerConfig {
+    pub handler_va: u64,
+    pub alt_stack_top: u64,
+    pub fault_mask: u64,
+}
 
 static TIMER_HOOK_TICKS: AtomicU64 = AtomicU64::new(0);
 
@@ -473,6 +509,16 @@ pub(crate) struct ActiveSyscallState {
     pub(crate) vpp_stats: VppStatsAbi,
     pub(crate) proc_args: [u8; 128],
     pub(crate) proc_args_len: usize,
+    pub(crate) proc_env: [u8; 256],
+    pub(crate) proc_env_len: usize,
+    pub(crate) stdio_handles: [u32; 3],
+    pub(crate) cwd: [u8; 64],
+    pub(crate) cwd_len: usize,
+    pub(crate) demand_aspace: DemandAddressSpace,
+    pub(crate) fault_handler: Option<FaultHandlerConfig>,
+    pub(crate) child_procs: [Option<ChildProcRecord>; MAX_CHILD_PROCS],
+    pub(crate) next_child_pid: u32,
+    pub(crate) threads: [Option<UserThreadRecord>; MAX_USER_THREADS],
     pub(crate) gfx_info: GfxSurfaceInfo,
     pub(crate) gfx_fb_virt: u64,
     pub(crate) gfx_backbuf_virt: u64,
@@ -592,6 +638,20 @@ pub(crate) static SYSCALL_STATE: SpinLock<ActiveSyscallState> = SpinLock::new(Ac
     },
     proc_args: [0; 128],
     proc_args_len: 0,
+    proc_env: [0; 256],
+    proc_env_len: 0,
+    stdio_handles: [0; 3],
+    cwd: {
+        let mut buf = [0u8; 64];
+        buf[0] = b'/';
+        buf
+    },
+    cwd_len: 1,
+    demand_aspace: DemandAddressSpace::new(),
+    fault_handler: None,
+    child_procs: [None; MAX_CHILD_PROCS],
+    next_child_pid: 2,
+    threads: [None; MAX_USER_THREADS],
     gfx_info: GfxSurfaceInfo {
         width: 0,
         height: 0,
@@ -668,6 +728,135 @@ pub(crate) fn normalize_path(raw: &str) -> Option<&str> {
     } else {
         Some(trimmed)
     }
+}
+
+/// Normalizes an absolute or relative path against `cwd` into a canonical absolute path
+/// starting with `'/'` (handling `.` and `..` components cleanly).
+pub(crate) fn resolve_abs_cwd(cwd: &str, raw: &str, out: &mut [u8; 64]) -> Option<usize> {
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    let mut parts: [&str; 16] = [""; 16];
+    let mut depth = 0usize;
+
+    if !raw.starts_with('/') {
+        for comp in cwd.split('/') {
+            if comp.is_empty() || comp == "." {
+                continue;
+            }
+            if comp == ".." {
+                depth = depth.saturating_sub(1);
+            } else if depth < parts.len() {
+                parts[depth] = comp;
+                depth += 1;
+            } else {
+                return None;
+            }
+        }
+    }
+
+    for comp in raw.split('/') {
+        if comp.is_empty() || comp == "." {
+            continue;
+        }
+        if comp == ".." {
+            depth = depth.saturating_sub(1);
+        } else if depth < parts.len() {
+            parts[depth] = comp;
+            depth += 1;
+        } else {
+            return None;
+        }
+    }
+
+    if depth == 0 {
+        out[0] = b'/';
+        return Some(1);
+    }
+
+    let mut pos = 0usize;
+    for comp in parts.iter().take(depth) {
+        let cb = comp.as_bytes();
+        if pos + 1 + cb.len() > out.len() {
+            return None;
+        }
+        out[pos] = b'/';
+        pos += 1;
+        out[pos..pos + cb.len()].copy_from_slice(cb);
+        pos += cb.len();
+    }
+    Some(pos)
+}
+
+/// Resolves an absolute or relative path against `cwd` into a DinoFS-relative path
+/// (without leading `'/'`, max 48 bytes). Rejects root `"/"` or empty paths.
+pub(crate) fn resolve_rel_path(cwd: &str, raw: &str, out: &mut [u8; 48]) -> Option<usize> {
+    let mut abs = [0u8; 64];
+    let abs_len = resolve_abs_cwd(cwd, raw, &mut abs)?;
+    if abs_len <= 1 {
+        return None;
+    }
+    let rel_len = abs_len - 1;
+    if rel_len > out.len() {
+        return None;
+    }
+    out[..rel_len].copy_from_slice(&abs[1..abs_len]);
+    Some(rel_len)
+}
+
+/// Returns the currently registered userspace fault/signal handler trampoline, if any.
+pub fn active_fault_handler() -> Option<FaultHandlerConfig> {
+    SYSCALL_STATE.lock().fault_handler
+}
+
+/// Marks a shared-address-space userspace thread as exited with `exit_value` so `ThreadJoin`
+/// can reap and return its exit value.
+pub fn complete_user_thread(tid: u32, exit_value: isize) -> bool {
+    let mut found = false;
+    {
+        let mut st = SYSCALL_STATE.lock();
+        for rec in st.threads.iter_mut().flatten() {
+            if rec.tid == tid {
+                rec.exited = true;
+                rec.exit_value = exit_value;
+                found = true;
+                break;
+            }
+        }
+    }
+    {
+        let mut sched = SCHEDULER.lock();
+        if let Some(idx) = sched.find_by_tid(Tid(tid))
+            && let Some(tcb) = sched.task_mut(idx)
+        {
+            tcb.state = crate::sched::TaskState::Exited(exit_value);
+            found = true;
+        }
+    }
+    found
+}
+
+/// Records a child process exit code in the kernel child exit table so `TaskWait(pid)` can reap it.
+pub fn record_child_exit(pid: u32, exit_code: isize) -> bool {
+    let mut st = SYSCALL_STATE.lock();
+    for rec in st.child_procs.iter_mut().flatten() {
+        if rec.pid == pid {
+            rec.exited = true;
+            rec.exit_code = exit_code;
+            return true;
+        }
+    }
+    for slot in st.child_procs.iter_mut() {
+        if slot.is_none() {
+            *slot = Some(ChildProcRecord {
+                pid,
+                exited: true,
+                exit_code,
+            });
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn resolve_device_by_name<P: PlatformDevices>(devs: &P, query: &str) -> Option<DeviceId> {

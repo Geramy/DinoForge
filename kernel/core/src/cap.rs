@@ -38,6 +38,13 @@ pub enum CapObject {
         name: [u8; 48],
         name_len: u8,
         flags: u32,
+        offset: u64,
+    },
+    PipeRead {
+        pipe_id: u32,
+    },
+    PipeWrite {
+        pipe_id: u32,
     },
     Channel {
         channel_id: u32,

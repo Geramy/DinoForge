@@ -10,9 +10,11 @@ extern crate alloc;
 pub mod boot;
 pub mod cap;
 pub mod compositor;
+pub mod demand_elf;
 pub mod elf_audit;
 pub mod mm;
 pub mod net_runtime;
+pub mod pipe;
 pub mod sandbox;
 pub mod sched;
 pub mod state;
@@ -28,9 +30,11 @@ mod tests;
 pub use boot::{boot_main, panic_halt};
 pub use net_runtime::{pump_live_vpp_burst, pump_live_vpp_burst_on_nic};
 pub use state::{
-    CHANNELS, IRQ_WAKE_REGISTRY, IrqDispatchReport, IrqRegistration, IrqSourceKind,
-    IrqWakeRegistry, KernelCoherentDma, MAX_IRQ_REGISTRATIONS, SCHEDULER, on_hardware_irq,
-    on_hardware_irq_with_nic, on_kernel_timer_tick, timer_hook_ticks,
+    CHANNELS, ChildProcRecord, FaultHandlerConfig, IRQ_WAKE_REGISTRY, IrqDispatchReport,
+    IrqRegistration, IrqSourceKind, IrqWakeRegistry, KernelCoherentDma, MAX_CHILD_PROCS,
+    MAX_IRQ_REGISTRATIONS, MAX_USER_THREADS, PIPES, SCHEDULER, UserThreadRecord,
+    active_fault_handler, complete_user_thread, on_hardware_irq, on_hardware_irq_with_nic,
+    on_kernel_timer_tick, record_child_exit, timer_hook_ticks,
 };
 pub use syscall::sec_perm::{
     approve_consent_request, deny_consent_request, issue_consent_approval_token,

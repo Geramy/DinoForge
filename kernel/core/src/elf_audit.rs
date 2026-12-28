@@ -110,7 +110,11 @@ impl StaticAuditReport {
             || has(SyscallNr::FsUnlink)
             || has(SyscallNr::FsRename)
             || has(SyscallNr::FsClone)
-            || has(SyscallNr::FsSnapshot);
+            || has(SyscallNr::FsSnapshot)
+            || has(SyscallNr::FsSeek)
+            || has(SyscallNr::FsTruncate)
+            || has(SyscallNr::FsGetCwd)
+            || has(SyscallNr::FsChdir);
         self.needs_net = has(SyscallNr::NetDhcp)
             || has(SyscallNr::NetPing)
             || has(SyscallNr::NetTcpExchange)
@@ -130,7 +134,7 @@ impl StaticAuditReport {
             || has(SyscallNr::GfxDrawText)
             || has(SyscallNr::InputPoll);
         self.needs_core_pin = has(SyscallNr::CoreLeaseAcquire);
-        self.needs_exec = has(SyscallNr::TaskSpawn);
+        self.needs_exec = has(SyscallNr::TaskSpawn) || has(SyscallNr::TaskSpawnEx);
         self.needs_security = has(SyscallNr::SecUnlockUser)
             || has(SyscallNr::SecLockVault)
             || has(SyscallNr::SecAttest);

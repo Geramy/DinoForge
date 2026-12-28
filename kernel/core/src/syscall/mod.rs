@@ -26,6 +26,15 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
         x if x == SyscallNr::TaskYield as u64 => proc_mm::handle_task_yield::<A>(),
         x if x == SyscallNr::SleepNs as u64 => proc_mm::handle_sleep_ns::<A>(a0),
         x if x == SyscallNr::TaskSpawn as u64 => proc_mm::handle_task_spawn::<A, P>(a0, a1, a2, a3),
+        x if x == SyscallNr::TaskWait as u64 => proc_mm::handle_task_wait(a0),
+        x if x == SyscallNr::ThreadCreate as u64 => {
+            proc_mm::handle_thread_create::<A>(a0, a1, a2, a3)
+        }
+        x if x == SyscallNr::ThreadJoin as u64 => proc_mm::handle_thread_join(a0),
+        x if x == SyscallNr::TaskSpawnEx as u64 => proc_mm::handle_task_spawn_ex::<A, P>(a0),
+        x if x == SyscallNr::FaultHandlerRegister as u64 => {
+            proc_mm::handle_fault_handler_register(a0, a1, a2)
+        }
         x if x == SyscallNr::ProcSetTls as u64 => proc_mm::handle_proc_set_tls::<A>(a0),
         x if x == SyscallNr::ProcGetTls as u64 => proc_mm::handle_proc_get_tls::<A>(),
         x if x == SyscallNr::FutexWait as u64 => proc_mm::handle_futex_wait::<A>(a0, a1),
@@ -35,6 +44,9 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
         x if x == SyscallNr::VmoCreate as u64 => proc_mm::handle_vmo_create::<A>(a0),
         x if x == SyscallNr::VmoMap as u64 => proc_mm::handle_vmo_map::<A>(a0),
         x if x == SyscallNr::VmoUnmap as u64 => proc_mm::handle_vmo_unmap::<A>(a0, a1),
+        x if x == SyscallNr::VmoMapFile as u64 => {
+            proc_mm::handle_vmo_map_file::<A, P>(a0, a1, a2, a3, a4)
+        }
         x if x == SyscallNr::VmoPinDma as u64 => proc_mm::handle_vmo_pin_dma(a0, a1),
         x if x == SyscallNr::DevList as u64 => proc_mm::handle_dev_list::<P>(a0, a1),
         x if x == SyscallNr::DevLookup as u64 => proc_mm::handle_dev_lookup::<P>(a0, a1),
@@ -49,11 +61,12 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
         x if x == SyscallNr::FenceCreate as u64 => proc_mm::handle_fence_create(a0),
         x if x == SyscallNr::FenceSignal as u64 => proc_mm::handle_fence_signal(a0, a1),
         x if x == SyscallNr::FenceWait as u64 => proc_mm::handle_fence_wait(a0, a1),
+        x if x == SyscallNr::PipeCreate as u64 => fs::handle_pipe_create(a0),
         x if x == SyscallNr::CoreLeaseAcquire as u64 => proc_mm::handle_core_lease_acquire(a0),
         x if x == SyscallNr::CoreLeaseRelease as u64 => proc_mm::handle_core_lease_release(a0),
 
         // --- DinoFS File Syscalls ---
-        x if x == SyscallNr::FsOpen as u64 => fs::handle_fs_open(a0, a1, a2),
+        x if x == SyscallNr::FsOpen as u64 => fs::handle_fs_open::<P>(a0, a1, a2),
         x if x == SyscallNr::FsWrite as u64 => fs::handle_fs_write::<P>(a0, a1, a2),
         x if x == SyscallNr::FsRead as u64 => fs::handle_fs_read::<P>(a0, a1, a2, a3),
         x if x == SyscallNr::FsClose as u64 => fs::handle_fs_close(a0),
@@ -64,6 +77,10 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
         x if x == SyscallNr::FsRename as u64 => fs::handle_fs_rename::<P>(a0, a1, a2, a3),
         x if x == SyscallNr::FsClone as u64 => fs::handle_fs_clone::<P>(a0, a1, a2, a3),
         x if x == SyscallNr::FsSnapshot as u64 => fs::handle_fs_snapshot::<P>(a0, a1),
+        x if x == SyscallNr::FsSeek as u64 => fs::handle_fs_seek(a0, a1, a2),
+        x if x == SyscallNr::FsTruncate as u64 => fs::handle_fs_truncate::<P>(a0, a1),
+        x if x == SyscallNr::FsGetCwd as u64 => fs::handle_fs_get_cwd(a0, a1),
+        x if x == SyscallNr::FsChdir as u64 => fs::handle_fs_chdir(a0, a1),
 
         // --- Accelerator / Loom & File -> GPU DMA Syscalls ---
         x if x == SyscallNr::AccelQuery as u64 => accel::handle_accel_query(a0),

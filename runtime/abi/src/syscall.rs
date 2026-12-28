@@ -43,6 +43,34 @@ pub const FS_OPEN_WRITE: u64 = 1 << 1;
 pub const FS_OPEN_CREATE: u64 = 1 << 2;
 pub const FS_OPEN_TRUNC: u64 = 1 << 3;
 
+/// Seek origin constants for `SyscallNr::FsSeek`.
+pub const SEEK_SET: u32 = 0;
+pub const SEEK_CUR: u32 = 1;
+pub const SEEK_END: u32 = 2;
+
+/// Memory protection flags for `SyscallNr::VmoMapFile` and demand-paged VMAs.
+pub const PROT_R: u32 = 1 << 0;
+pub const PROT_W: u32 = 1 << 1;
+pub const PROT_X: u32 = 1 << 2;
+
+/// Extended process spawn descriptor for `SyscallNr::TaskSpawnEx`.
+///
+/// Wires structured argv, envp, and redirected/inherited stdio capability handles
+/// directly into the new child process without POSIX `fork()` overhead.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnExDesc {
+    pub path_ptr: u64,
+    pub path_len: u64,
+    pub argv_ptr: u64,
+    pub argv_len: u64,
+    pub envp_ptr: u64,
+    pub envp_len: u64,
+    pub stdin_h: u32,
+    pub stdout_h: u32,
+    pub stderr_h: u32,
+}
+
 /// File metadata returned by `SyscallNr::FsStat`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,6 +352,8 @@ pub enum SyscallNr {
     ProcGetTls = 11,
     FutexWait = 12,
     FutexWake = 13,
+    TaskWait = 14,
+    ThreadCreate = 15,
 
     VmoCreate = 16,
     VmoMap = 17,
@@ -332,8 +362,12 @@ pub enum SyscallNr {
     DmaMap = 20,
     DmaRemap = 21,
     DmaUnmap = 22,
+    VmoMapFile = 23,
     DevList = 24,
     DevLookup = 25,
+    ThreadJoin = 26,
+    TaskSpawnEx = 27,
+    FaultHandlerRegister = 28,
 
     ChannelCreate = 32,
     ChannelSend = 33,
@@ -341,6 +375,7 @@ pub enum SyscallNr {
     FenceCreate = 35,
     FenceSignal = 36,
     FenceWait = 37,
+    PipeCreate = 38,
 
     FsOpen = 48,
     FsRead = 49,
@@ -353,6 +388,10 @@ pub enum SyscallNr {
     FsRename = 56,
     FsClone = 57,
     FsSnapshot = 58,
+    FsSeek = 59,
+    FsTruncate = 60,
+    FsGetCwd = 61,
+    FsChdir = 62,
 
     AccelQuery = 64,
     AccelCreateQueue = 65,
@@ -394,6 +433,7 @@ pub enum Errno {
     NoEnt = -2,
     Inval = -22,
     NoMem = -12,
+    Fault = -14,
     Busy = -16,
     NoSys = -38,
     Again = -11,
