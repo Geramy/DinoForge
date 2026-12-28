@@ -131,6 +131,8 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
             sec_perm::handle_perm_check::<P>(a0, a1, a2, a3, a4)
         }
         x if x == SyscallNr::PermRevokeApp as u64 => sec_perm::handle_perm_revoke_app::<P>(a0, a1),
+        x if x == SyscallNr::PermPollPending as u64 => sec_perm::handle_perm_poll_pending(a0),
+        x if x == SyscallNr::PermDecide as u64 => sec_perm::handle_perm_decide::<P>(a0, a1),
 
         _ => Errno::NoSys as isize,
     }

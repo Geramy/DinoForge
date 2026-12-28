@@ -257,31 +257,47 @@ pub(crate) fn try_auto_consent_device<P: PlatformDevices>(
     }
 }
 
-pub(crate) fn try_auto_consent_net<P: PlatformDevices>(st: &mut ActiveSyscallState) -> bool {
+/// Kernel syscall interception helper for network syscalls (`connect`, `socket`, `dns`,
+/// `tcp_exchange`, `ping`). Checks the system permissions store (`data/services/userd/grants.db`)
+/// for persisted Allow or Deny records; if undecided and static ELF64 analysis detected network
+/// capability, bubbles a `PendingConsentQueue` prompt up to the user UI and returns `Err(Errno::Again)`.
+pub(crate) fn try_auto_consent_net<P: PlatformDevices>(st: &mut ActiveSyscallState) -> Result<(), Errno> {
     if st.active_has_manifest
         || st.active_revoked
         || st.active_app_id_len == 0
         || !st.active_audit.is_some_and(|a| a.needs_net)
     {
-        return false;
+        return Err(Errno::Perm);
     }
     let app_buf = st.active_app_id;
     let app_len = st.active_app_id_len;
     let Ok(app_id) = core::str::from_utf8(&app_buf[..app_len]) else {
-        return false;
+        return Err(Errno::Perm);
     };
     let Some(grant_line) = format_grant_line(app_id, PERM_KIND_NET, 0, "") else {
-        return false;
+        return Err(Errno::Perm);
     };
+    let deny_line = format!("!deny:{}", grant_line);
     let dev_ptr = st.devices_ptr;
     if dev_ptr == 0 {
-        return false;
+        return Err(Errno::Perm);
     }
     let devs = unsafe { &mut *(dev_ptr as *mut P) };
-    let already_granted = match st.dinofs {
-        Some(ref fs) => read_grants_db(fs, devs).lines().any(|l| l == grant_line),
-        None => return false,
+    let db = match st.dinofs {
+        Some(ref fs) => read_grants_db(fs, devs),
+        None => return Err(Errno::Perm),
     };
+    // Respect explicit persisted user DENY stored in the system permissions database!
+    if db.lines().any(|l| l == deny_line) {
+        let mut con = PlatformConsole(devs);
+        let _ = writeln!(
+            con,
+            "[perm]     Kernel intercepted net syscall -> persisted DENY in system store: {}",
+            grant_line
+        );
+        return Err(Errno::Perm);
+    }
+    let already_granted = db.lines().any(|l| l == grant_line);
     let decision = st.consent_queue.evaluate_request(
         st.active_sandbox.consent_policy,
         already_granted,
@@ -298,26 +314,26 @@ pub(crate) fn try_auto_consent_net<P: PlatformDevices>(st: &mut ActiveSyscallSta
             st.active_sandbox.allow_net = true;
             let _ = writeln!(
                 con,
-                "[perm]     Auto-detected (static ELF64) -> existing Class-S grant VERIFIED: {}",
+                "[perm]     Static ELF64 + system store -> approved grant VERIFIED: {}",
                 grant_line
             );
-            true
+            Ok(())
         }
         ConsentDecision::Pending(req_id) => {
             let _ = writeln!(
                 con,
-                "[perm]     Auto-detected (static ELF64) -> consent PROMPT queued req_id={} (awaiting explicit approval): {}",
+                "[perm]     Kernel intercepted net syscall -> bubbled consent PROMPT req_id={} to user UI: {}",
                 req_id, grant_line
             );
-            false
+            Err(Errno::Again)
         }
         ConsentDecision::Denied => {
             let _ = writeln!(
                 con,
-                "[perm]     Auto-detected (static ELF64) -> consent DENIED: {}",
+                "[perm]     Kernel intercepted net syscall -> DENIED: {}",
                 grant_line
             );
-            false
+            Err(Errno::Perm)
         }
     }
 }
@@ -682,4 +698,119 @@ pub(crate) fn handle_perm_revoke_app<P: PlatformDevices>(a0: u64, a1: u64) -> is
         removed, app_id, GRANTS_DB_PATH
     );
     0
+}
+
+/// Polls the oldest pending interactive consent request for the trusted upper-layer shell UI
+/// (`service_id == 2` / `sessiond` or unrestricted root). Untrusted apps receive `Errno::Perm`.
+pub(crate) fn handle_perm_poll_pending(a0: u64) -> isize {
+    if !valid_user_range(a0, core::mem::size_of::<runtime_abi::syscall::PendingConsentAbi>() as u64, 128) {
+        return Errno::Inval as isize;
+    }
+    let st = SYSCALL_STATE.lock();
+    if !st.active_sandbox.unrestricted && st.active_sandbox.service_id != 2 {
+        return Errno::Perm as isize;
+    }
+    let Some(req) = st.consent_queue.peek_pending() else {
+        return 0;
+    };
+    let abi = runtime_abi::syscall::PendingConsentAbi {
+        req_id: req.req_id,
+        uid: req.uid as u32,
+        perm_kind: req.perm_kind,
+        app_id_len: req.app_id_len as u32,
+        path_len: req.path_arg_len as u32,
+        _pad: 0,
+        arg0: req.arg0,
+        app_id: req.app_id,
+        path_arg: req.path_arg,
+    };
+    unsafe { core::ptr::write_unaligned(a0 as *mut runtime_abi::syscall::PendingConsentAbi, abi) };
+    1
+}
+
+/// Applies an explicit user Allow (`a1 != 0`) or Deny (`a1 == 0`) decision from the trusted
+/// upper-layer shell UI (`service_id == 2` / `sessiond` or unrestricted root) to `req_id` (`a0`).
+/// Never silently auto-approves; untrusted callers receive `Errno::Perm`.
+pub(crate) fn handle_perm_decide<P: PlatformDevices>(a0: u64, a1: u64) -> isize {
+    let req_id = a0 as u32;
+    let approve = a1 != 0;
+    let mut st = SYSCALL_STATE.lock();
+    if !st.active_sandbox.unrestricted && st.active_sandbox.service_id != 2 {
+        return Errno::Perm as isize;
+    }
+    let dev_ptr = st.devices_ptr;
+    if dev_ptr == 0 {
+        return Errno::NoEnt as isize;
+    }
+    let devs = unsafe { &mut *(dev_ptr as *mut P) };
+    if !approve {
+        let Some(req) = st.consent_queue.peek_pending().filter(|r| r.req_id == req_id) else {
+            return Errno::NoEnt as isize;
+        };
+        if !st.consent_queue.deny_pending_consent(req_id) {
+            return Errno::NoEnt as isize;
+        }
+        let app_id = req.app_id_str();
+        let path_arg = req.path_arg_str();
+        if let Some(grant_line) = format_grant_line(app_id, req.perm_kind, req.arg0, path_arg) {
+            let deny_line = format!("!deny:{}", grant_line);
+            if let Some(ref mut fs) = st.dinofs {
+                let db = read_grants_db(fs, devs);
+                let mut updated = String::new();
+                for line in db.lines() {
+                    if line != grant_line && line != deny_line && !line.is_empty() {
+                        updated.push_str(line);
+                        updated.push('\n');
+                    }
+                }
+                updated.push_str(&deny_line);
+                updated.push('\n');
+                let _ = write_grants_db(fs, devs, &updated);
+            }
+            let mut con = PlatformConsole(devs);
+            let _ = writeln!(
+                con,
+                "[perm]     User DENIED consent prompt req_id={} -> persisted in system store {}: {}",
+                req_id, GRANTS_DB_PATH, deny_line
+            );
+        }
+        return 0;
+    }
+    let Some(req) = st.consent_queue.approve_pending_consent(req_id) else {
+        return Errno::NoEnt as isize;
+    };
+    let app_id = req.app_id_str();
+    let path_arg = req.path_arg_str();
+    let Some(grant_line) = format_grant_line(app_id, req.perm_kind, req.arg0, path_arg) else {
+        return Errno::Inval as isize;
+    };
+    let deny_line = format!("!deny:{}", grant_line);
+    let db = match st.dinofs {
+        Some(ref fs) => read_grants_db(fs, devs),
+        None => return Errno::NoEnt as isize,
+    };
+    let mut updated = String::new();
+    for line in db.lines() {
+        if line != deny_line && line != grant_line && !line.is_empty() {
+            updated.push_str(line);
+            updated.push('\n');
+        }
+    }
+    updated.push_str(&grant_line);
+    updated.push('\n');
+    let sealed = match st.dinofs {
+        Some(ref mut fs) => write_grants_db(fs, devs, &updated),
+        None => false,
+    };
+    if !sealed {
+        return Errno::NoMem as isize;
+    }
+    activate_sandbox_grant(&mut st.active_sandbox, req.perm_kind, req.arg0, path_arg);
+    let mut con = PlatformConsole(devs);
+    let _ = writeln!(
+        con,
+        "[perm]     User APPROVED consent prompt req_id={} -> sealed in system store {}: {}",
+        req_id, GRANTS_DB_PATH, grant_line
+    );
+    1
 }

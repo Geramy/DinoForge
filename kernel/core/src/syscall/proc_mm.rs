@@ -269,7 +269,21 @@ pub(crate) fn handle_task_spawn<A: Arch, P: PlatformDevices>(
             s.add_path_prefix("users/");
             s
         } else if path_str == "services/sessiond" {
-            SandboxContext::for_service(2, "data/services/sessiond/", 0, true)
+            // Static ELF64 analysis + strict sandbox isolation: data stays in `data/services/sessiond/`,
+            // while approved/denied permissions live exclusively in the system store (`data/services/userd/grants.db`).
+            // Network starts DENIED (`allow_net = false`) until explicitly approved via kernel consent prompt!
+            let app_id = "sessiond";
+            child_app_id_len = app_id.len();
+            child_app_id[..child_app_id_len].copy_from_slice(app_id.as_bytes());
+            child_audit = elf_audit::analyze_elf64(&elf_bytes);
+            child_has_manifest = false;
+            let mut s = SandboxContext::for_service(2, "data/services/sessiond/", 0, false);
+            s.consent_policy = crate::sandbox::ConsentPolicy::InteractivePromptRequired;
+            let devs = unsafe { &mut *(dev_ptr as *mut P) };
+            if let Some(ref fs) = st.dinofs {
+                apply_persisted_grants_for_app(fs, devs, app_id, &mut s);
+            }
+            s
         } else {
             SandboxContext::unrestricted_root()
         };

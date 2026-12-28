@@ -199,6 +199,21 @@ impl PendingConsentQueue {
         ConsentDecision::Pending(req_id)
     }
 
+    /// Returns the most recently queued pending consent request (highest `req_id`) without removing it,
+    /// so the active foreground app's prompt is surfaced immediately to the upper-layer UI.
+    pub fn peek_pending(&self) -> Option<PendingConsentRequest> {
+        let mut best: Option<PendingConsentRequest> = None;
+        for slot in self.requests.iter() {
+            if let Some(req) = slot
+                && req.status == PendingConsentStatus::Pending
+                && best.is_none_or(|b| req.req_id > b.req_id)
+            {
+                best = Some(*req);
+            }
+        }
+        best
+    }
+
     /// Explicit approval API invoked by the trusted desktop/shell consent handler once the
     /// user confirms the prompt. Removes the pending entry and returns it for persistence
     /// into encrypted `grants.db` and live `SandboxContext` activation.

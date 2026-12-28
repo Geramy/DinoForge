@@ -412,6 +412,37 @@ pub struct InputEventAbi {
     pub _pad: u32,
 }
 
+/// Pending interactive user consent prompt returned to the trusted shell by `SyscallNr::PermPollPending`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingConsentAbi {
+    pub req_id: u32,
+    pub uid: u32,
+    pub perm_kind: u32,
+    pub app_id_len: u32,
+    pub path_len: u32,
+    pub _pad: u32,
+    pub arg0: u64,
+    pub app_id: [u8; 24],
+    pub path_arg: [u8; 32],
+}
+
+impl PendingConsentAbi {
+    pub const fn empty() -> Self {
+        Self {
+            req_id: 0,
+            uid: 0,
+            perm_kind: 0,
+            app_id_len: 0,
+            path_len: 0,
+            _pad: 0,
+            arg0: 0,
+            app_id: [0; 24],
+            path_arg: [0; 32],
+        }
+    }
+}
+
 /// Hardware security & 4-class FBE status returned by `SyscallNr::SecStatus`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -523,6 +554,8 @@ pub enum SyscallNr {
     PermRequest = 104,
     PermCheck = 105,
     PermRevokeApp = 106,
+    PermPollPending = 107,
+    PermDecide = 108,
 }
 
 #[repr(isize)]

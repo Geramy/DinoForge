@@ -82,7 +82,9 @@ pub(crate) fn handle_net_dhcp<A: Arch, P: PlatformDevices>(a0: u64) -> isize {
     }
     let mut st = SYSCALL_STATE.lock();
     if !st.active_sandbox.allows_net() {
-        return Errno::Perm as isize;
+        if let Err(e) = try_auto_consent_net::<P>(&mut st) {
+            return e as isize;
+        }
     }
     let dev_ptr = st.devices_ptr;
     let mac = st.net_status.mac;
@@ -113,7 +115,9 @@ pub(crate) fn handle_net_ping<A: Arch, P: PlatformDevices>(a0: u64, a1: u64) -> 
     let seq = a1 as u16;
     let mut st = SYSCALL_STATE.lock();
     if !st.active_sandbox.allows_net() {
-        return Errno::Perm as isize;
+        if let Err(e) = try_auto_consent_net::<P>(&mut st) {
+            return e as isize;
+        }
     }
     let dev_ptr = st.devices_ptr;
     if dev_ptr == 0 {
@@ -162,7 +166,9 @@ pub(crate) fn handle_net_tcp_exchange<A: Arch, P: PlatformDevices>(
     };
     let mut st = SYSCALL_STATE.lock();
     if !st.active_sandbox.allows_net() {
-        return Errno::Perm as isize;
+        if let Err(e) = try_auto_consent_net::<P>(&mut st) {
+            return e as isize;
+        }
     }
     let dev_ptr = st.devices_ptr;
     if dev_ptr == 0 {
@@ -188,8 +194,10 @@ pub(crate) fn handle_net_tcp_exchange<A: Arch, P: PlatformDevices>(
 pub(crate) fn handle_net_socket<A: Arch, P: PlatformDevices>(a0: u64) -> isize {
     let proto = if a0 == 0 { 6 } else { a0 as u32 };
     let mut st = SYSCALL_STATE.lock();
-    if !st.active_sandbox.allows_net() && !try_auto_consent_net::<P>(&mut st) {
-        return Errno::Perm as isize;
+    if !st.active_sandbox.allows_net() {
+        if let Err(e) = try_auto_consent_net::<P>(&mut st) {
+            return e as isize;
+        }
     }
     let local_ip = st.net_status.ipv4;
     let local_port = st.alloc_ephemeral_port();
@@ -231,6 +239,11 @@ pub(crate) fn handle_net_connect<A: Arch, P: PlatformDevices>(
     let dst_ip = (a1 as u32).to_be_bytes();
     let dst_port = a2 as u16;
     let mut st = SYSCALL_STATE.lock();
+    if !st.active_sandbox.allows_net() {
+        if let Err(e) = try_auto_consent_net::<P>(&mut st) {
+            return e as isize;
+        }
+    }
     let proto = match st.caps.get(cap_id, CapRights::WRITE) {
         Some(e) => match e.object {
             CapObject::Socket { proto, .. } => proto,
@@ -507,7 +520,9 @@ pub(crate) fn handle_net_dns_lookup<A: Arch, P: PlatformDevices>(a0: u64, a1: u6
     };
     let mut st = SYSCALL_STATE.lock();
     if !st.active_sandbox.allows_net() {
-        return Errno::Perm as isize;
+        if let Err(e) = try_auto_consent_net::<P>(&mut st) {
+            return e as isize;
+        }
     }
     let dev_ptr = st.devices_ptr;
     if dev_ptr == 0 {
