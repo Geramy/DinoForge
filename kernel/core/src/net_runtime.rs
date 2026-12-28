@@ -821,8 +821,20 @@ fn live_tcp_exchange<A: Arch, P: PlatformDevices>(
     let mut rx_frame = [0u8; 1600];
     let mut rx_total = 0usize;
     let mut sent_data = false;
+    let start_tick = A::timer_ticks();
+    let mut last_rx_tick = start_tick;
 
-    for _ in 0..4_000_000u32 {
+    for iter in 0..80_000_000u32 {
+        if (iter & 0x3FF) == 0 {
+            let now = A::timer_ticks();
+            // Hard wall-clock timeout: 3.5s (350 ticks @ 100Hz), or 200ms (20 ticks) idle after payload arrived.
+            if now.wrapping_sub(start_tick) >= 350 {
+                break;
+            }
+            if rx_total > 0 && now.wrapping_sub(last_rx_tick) >= 20 {
+                break;
+            }
+        }
         if let Ok(Some(n)) = devs.net_rx_poll(&mut rx_frame) {
             if let Some(eth) = EthHeader::parse(&rx_frame[..n]) {
                 if eth.ethertype == ETH_TYPE_ARP {
@@ -881,9 +893,10 @@ fn live_tcp_exchange<A: Arch, P: PlatformDevices>(
                             if copy > 0 {
                                 rx_out[rx_total..rx_total + copy].copy_from_slice(&payload[..copy]);
                                 rx_total += copy;
+                                last_rx_tick = A::timer_ticks();
                             }
                         }
-                        if (parsed.flags & TCP_FIN) != 0 || rx_total > 0 {
+                        if (parsed.flags & TCP_FIN) != 0 || rx_total >= rx_out.len() {
                             return rx_total as isize;
                         }
                     }
@@ -926,10 +939,23 @@ fn live_dns_lookup<A: Arch, P: PlatformDevices>(
         &mut frame[eth_len + 20..],
     )?;
     let ip_len = Ipv4Header::write(local_ip, dns_ip, IP_PROTO_UDP, udp_len, &mut frame[eth_len..])?;
-    devs.net_tx_frame(&frame[..eth_len + ip_len + udp_len]).ok()?;
+    let total_len = eth_len + ip_len + udp_len;
+    devs.net_tx_frame(&frame[..total_len]).ok()?;
 
+    let start_tick = A::timer_ticks();
+    let mut retried = false;
     let mut rx = [0u8; 1600];
-    for _ in 0..2_000_000u32 {
+    for iter in 0..80_000_000u32 {
+        if (iter & 0x3FF) == 0 {
+            let elapsed = A::timer_ticks().wrapping_sub(start_tick);
+            if elapsed >= 300 {
+                break;
+            }
+            if !retried && elapsed >= 100 {
+                retried = true;
+                let _ = devs.net_tx_frame(&frame[..total_len]);
+            }
+        }
         if let Ok(Some(n)) = devs.net_rx_poll(&mut rx) {
             if let Some(eth) = EthHeader::parse(&rx[..n])
                 && eth.ethertype == ETH_TYPE_IPV4

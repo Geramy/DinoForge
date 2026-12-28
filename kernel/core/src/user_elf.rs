@@ -21,7 +21,7 @@ pub const USER_VA_MIN: u64 = 0x1000;
 pub const USER_VA_MAX: u64 = 0x0000_7FFF_0000_0000;
 
 /// Number of mapped pages in the initial Ring-3 / EL0 / U-mode user stack (64 KiB on 4K pages).
-pub const USER_STACK_PAGES: usize = 16;
+pub const USER_STACK_PAGES: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -565,7 +565,7 @@ mod tests {
 
         // Wrong architecture (AArch64 binary on x86_64 host) -> rejected!
         let wrong_arch = build_elf(EM_AARCH64, 0x0040_0000, &[valid_ph], &payload);
-        let mut alloc = MockFrameAlloc::new(32);
+        let mut alloc = MockFrameAlloc::new(96);
         let hhdm = alloc.hhdm_base();
         let mut pt = MockPageTable::default();
         assert_eq!(
@@ -635,7 +635,7 @@ mod tests {
         };
 
         let elf = build_elf(EM_X86_64, 0x0040_0100, &[ph_text, ph_data, ph_tls], &payload);
-        let mut alloc = MockFrameAlloc::new(32);
+        let mut alloc = MockFrameAlloc::new(96);
         let hhdm = alloc.hhdm_base();
         let mut pt = MockPageTable::default();
 
