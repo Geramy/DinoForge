@@ -269,7 +269,7 @@ pub(crate) fn handle_task_spawn<A: Arch, P: PlatformDevices>(
             s.add_path_prefix("users/");
             s
         } else if path_str == "services/sessiond" {
-            SandboxContext::for_service(2, "data/services/sessiond/", 0, false)
+            SandboxContext::for_service(2, "data/services/sessiond/", 0, true)
         } else {
             SandboxContext::unrestricted_root()
         };
