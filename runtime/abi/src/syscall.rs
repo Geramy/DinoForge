@@ -282,6 +282,104 @@ pub struct LoomGfxCmd {
     pub color1: u32, // RGBA8 secondary / border
 }
 
+/// Zero-copy dirty-rect client surface upload descriptor for `SyscallNr::GfxBlitLayer`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GfxSurfaceBlitAbi {
+    pub layer_id: u32,
+    pub src_stride: u32,
+    pub dst_x: u32,
+    pub dst_y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub is_bgr: u32,
+    pub flags: u32,
+    pub src_pixels_va: u64,
+}
+
+/// Capability and surface flags for `WindowHandleAbi::flags`.
+pub const WIN_FLAG_BGR8: u32 = 1;
+pub const WIN_FLAG_LOOM_GPU: u32 = 2;
+pub const WIN_FLAG_GLASS_CHROME: u32 = 4;
+
+/// Native OS Window Handle passed from `loom-ui` to external applications (e.g. Firefox).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowHandleAbi {
+    pub window_id: u32,
+    pub layer_id: u32,
+    pub surface_vmo: CapId,
+    pub event_channel: CapId,
+    pub present_channel: CapId,
+    pub gpu_device_id: DeviceId,
+    pub width: u32,
+    pub height: u32,
+    pub stride_pixels: u32,
+    pub scale_milli: u32,
+    pub flags: u32,
+    pub form_factor: u32,
+}
+
+/// Event kind discriminants for `WindowEventMsg::kind` (`0..=9` mirror `InputEventAbi`).
+pub const WIN_EV_NONE: u32 = 0;
+pub const WIN_EV_KEY_CHAR: u32 = 1;
+pub const WIN_EV_KEY_ENTER: u32 = 2;
+pub const WIN_EV_KEY_BACKSPACE: u32 = 3;
+pub const WIN_EV_MOUSE_MOVE: u32 = 4;
+pub const WIN_EV_MOUSE_BUTTON: u32 = 5;
+pub const WIN_EV_TOUCH_DOWN: u32 = 6;
+pub const WIN_EV_TOUCH_MOVE: u32 = 7;
+pub const WIN_EV_TOUCH_UP: u32 = 8;
+pub const WIN_EV_TOUCH_PINCH: u32 = 9;
+pub const WIN_EV_RESIZE: u32 = 10;
+pub const WIN_EV_FOCUS: u32 = 11;
+pub const WIN_EV_CLOSE: u32 = 12;
+pub const WIN_EV_OSK_HEIGHT: u32 = 13;
+
+/// Modifier bit in `WindowEventMsg::mods` indicating a Swype/glide-committed character.
+pub const WIN_MOD_SWYPE: u32 = 1 << 4;
+
+/// Input and lifecycle event delivered over `WindowHandleAbi::event_channel`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowEventMsg {
+    pub kind: u32,
+    pub window_id: u32,
+    pub a: u32,
+    pub b: u32,
+    pub mods: u32,
+    pub _pad: u32,
+    pub timestamp_ns: u64,
+}
+
+impl WindowEventMsg {
+    pub const fn empty() -> Self {
+        Self {
+            kind: WIN_EV_NONE,
+            window_id: 0,
+            a: 0,
+            b: 0,
+            mods: 0,
+            _pad: 0,
+            timestamp_ns: 0,
+        }
+    }
+}
+
+/// Dirty-rect present commit sent over `WindowHandleAbi::present_channel`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowPresentMsg {
+    pub window_id: u32,
+    pub layer_id: u32,
+    pub dmg_x: u32,
+    pub dmg_y: u32,
+    pub dmg_w: u32,
+    pub dmg_h: u32,
+    pub loom_gpu_submitted: u32,
+    pub frame_seq: u32,
+}
+
 impl LoomGfxCmd {
     pub const fn empty() -> Self {
         Self {
@@ -397,6 +495,8 @@ pub enum SyscallNr {
     AccelCreateQueue = 65,
     AccelMapVmo = 66,
     AccelSubmit = 67,
+
+    GfxBlitLayer = 76,
 
     NetInfo = 80,
     NetDhcp = 81,

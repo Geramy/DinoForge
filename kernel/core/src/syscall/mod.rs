@@ -111,6 +111,7 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
         }
 
         // --- Abstract Loom Graphics Syscalls ---
+        x if x == SyscallNr::GfxBlitLayer as u64 => compositor::handle_gfx_blit_layer::<A>(a0),
         x if x == SyscallNr::GfxInfo as u64 => compositor::handle_gfx_info(a0),
         x if x == SyscallNr::GfxSubmit as u64 => compositor::handle_gfx_submit::<A>(a0, a1, a2),
         x if x == SyscallNr::GfxDrawText as u64 => {

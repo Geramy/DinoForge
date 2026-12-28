@@ -339,7 +339,7 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 }
 
-#[cfg_attr(not(test), global_allocator)]
+#[cfg_attr(all(not(test), target_os = "none"), global_allocator)]
 pub static KERNEL_HEAP: KernelHeap = KernelHeap::new();
 
 #[cfg(test)]

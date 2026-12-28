@@ -28,6 +28,7 @@ mod tests;
 // --- Public Re-exports (Zero Public API Regressions) ---
 
 pub use boot::{boot_main, panic_halt};
+pub use compositor::{BlitLayerResult, blit_user_rect_into_layer, swizzle_rb};
 pub use net_runtime::{pump_live_vpp_burst, pump_live_vpp_burst_on_nic};
 pub use state::{
     CHANNELS, ChildProcRecord, FaultHandlerConfig, IRQ_WAKE_REGISTRY, IrqDispatchReport,
