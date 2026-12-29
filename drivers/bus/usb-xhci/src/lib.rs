@@ -13,7 +13,9 @@
 pub mod enum_usb;
 pub mod regs;
 pub mod rings;
+pub mod zc_xhci;
 
 pub use enum_usb::*;
 pub use regs::*;
 pub use rings::*;
+pub use zc_xhci::*;

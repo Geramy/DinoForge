@@ -486,3 +486,121 @@ fn ivshmem_bridge_full_aql_ring_roundtrip_with_doorbell_and_cons_idx_poll() {
     stop.store(true, Ordering::Relaxed);
     host_sim.join().expect("host sim exit");
 }
+
+#[test]
+fn rejects_lbin_and_non_elf_kernel_blobs_without_lockup_and_signals_completion() {
+    let mut arena = TestDmaArena::new();
+    let (hhdm, phys_code) = arena.hhdm_and_phys(0);
+    let (_, phys_out) = arena.hhdm_and_phys(4096);
+    let (_, phys_args) = arena.hhdm_and_phys(4096 * 2);
+    let (_, phys_pkt) = arena.hhdm_and_phys(4096 * 3);
+    let (_, phys_sig) = arena.hhdm_and_phys(4096 * 4);
+    let (_, phys_bad_elf) = arena.hhdm_and_phys(4096 * 5);
+
+    let mut engine = new_strix_halo_engine::<DummyCoherent>();
+    engine.hw.set_hhdm_offset(hhdm);
+
+    let iova_code = engine.map_vmo(phys_code, 4096, false).expect("map LBIN");
+    let iova_out = engine.map_vmo(phys_out, 4096, true).expect("map OUT");
+    let iova_args = engine.map_vmo(phys_args, 4096, false).expect("map ARGS");
+    let iova_pkt = engine.map_vmo(phys_pkt, 4096, false).expect("map PKT");
+    let iova_sig = engine.map_vmo(phys_sig, 4096, true).expect("map SIG");
+    let iova_bad_elf = engine.map_vmo(phys_bad_elf, 4096, false).expect("map bad ELF");
+    assert!(iova_code >= LOOM_FASTPATH_KERNEL_THRESHOLD);
+
+    unsafe {
+        // Fill code VMO with an LBIN container (such as Firefox WebRender-on-Loom shader IR).
+        let lbin = core::slice::from_raw_parts_mut(arena.base_va() as *mut u8, 256);
+        lbin[0..4].copy_from_slice(b"LBIN");
+        lbin[4..8].copy_from_slice(&1u32.to_le_bytes());
+
+        // Seed out buffer with sentinel and uniform buffer that coincidentally looks like FILL_RGBA.
+        let out_ptr = (arena.base_va() + 4096) as *mut u32;
+        *out_ptr = 0xCAFE_BABE;
+        *((arena.base_va() + 4096 * 2) as *mut LoomKernArgs) = LoomKernArgs {
+            op: LOOM_OP_FILL_RGBA,
+            count: 64,
+            buf_a_iova: 0,
+            buf_b_iova: 0,
+            buf_out_iova: iova_out,
+            scalar0: 0xDEAD_BEEF,
+            scalar1: 0,
+        };
+        *((arena.base_va() + 4096 * 4) as *mut u64) = 1;
+        *((arena.base_va() + 4096 * 3) as *mut HsaAqlPacket) =
+            HsaAqlPacket::kernel_dispatch_1d(672_000, 64, iova_code, iova_args, iova_sig);
+    }
+
+    let fence1 = engine.submit_and_wait(0, iova_pkt, 64).expect("submit LBIN");
+    assert_eq!(fence1, 1);
+    let stats1 = engine.hw.last_amdgcn_stats();
+    assert_eq!(stats1.instructions_executed, 0);
+    assert_eq!(stats1.workitems_executed, 0);
+    assert!(!stats1.hit_endpgm);
+    unsafe {
+        // Must neither execute AMDGCN on LBIN header nor fall through into Loom fill on uniforms.
+        assert_eq!(*((arena.base_va() + 4096) as *const u32), 0xCAFE_BABE);
+        assert_eq!(*((arena.base_va() + 4096 * 4) as *const u64), 0);
+    }
+
+    // Truncated / non-AMDGPU `\x7fELF` blob must also be rejected cleanly without executing header bytes.
+    unsafe {
+        let bad_elf = core::slice::from_raw_parts_mut((arena.base_va() + 4096 * 5) as *mut u8, 64);
+        bad_elf[0..4].copy_from_slice(b"\x7fELF");
+        *((arena.base_va() + 4096 * 4) as *mut u64) = 1;
+        *((arena.base_va() + 4096 * 3) as *mut HsaAqlPacket) =
+            HsaAqlPacket::kernel_dispatch_1d(672_000, 64, iova_bad_elf, iova_args, iova_sig);
+    }
+    let fence2 = engine.submit_and_wait(0, iova_pkt, 64).expect("submit bad ELF");
+    assert_eq!(fence2, 2);
+    let stats2 = engine.hw.last_amdgcn_stats();
+    assert_eq!(stats2.instructions_executed, 0);
+    assert_eq!(stats2.workitems_executed, 0);
+    unsafe {
+        assert_eq!(*((arena.base_va() + 4096 * 4) as *const u64), 0);
+    }
+}
+
+#[test]
+fn caps_adversarial_hsaco_grid_and_wave_iterations_defensively() {
+    let mut arena = TestDmaArena::new();
+    let (hhdm, phys_code) = arena.hhdm_and_phys(0);
+    let (_, phys_args) = arena.hhdm_and_phys(4096);
+    let (_, phys_pkt) = arena.hhdm_and_phys(4096 * 2);
+    let (_, phys_sig) = arena.hhdm_and_phys(4096 * 3);
+
+    let mut engine = new_strix_halo_engine::<DummyCoherent>();
+    engine.hw.set_hhdm_offset(hhdm);
+
+    let iova_code = engine.map_vmo(phys_code, 4096, false).expect("map HSACO");
+    let iova_args = engine.map_vmo(phys_args, 4096, false).expect("map ARGS");
+    let iova_pkt = engine.map_vmo(phys_pkt, 4096, false).expect("map PKT");
+    let iova_sig = engine.map_vmo(phys_sig, 4096, true).expect("map SIG");
+
+    // `s_branch -1` infinite self-loop SOPP instruction (rel = -1 => 0xFFFF): must terminate cleanly under cap.
+    let inf_loop_isa = [0xBF82_FFFFu32, GFX11_S_ENDPGM];
+    let mut hsaco_buf = [0u8; 4096];
+    let hsaco_len =
+        build_hsaco_elf64(&inf_loop_isa, 8, 0x0020, &mut hsaco_buf).expect("build loop .hsaco");
+
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            hsaco_buf.as_ptr(),
+            arena.base_va() as *mut u8,
+            hsaco_len,
+        );
+        *((arena.base_va() + 4096 * 3) as *mut u64) = 1;
+        *((arena.base_va() + 4096 * 2) as *mut HsaAqlPacket) =
+            HsaAqlPacket::kernel_dispatch_1d(672_000, 64, iova_code, iova_args, iova_sig);
+    }
+
+    let fence = engine.submit_and_wait(0, iova_pkt, 64).expect("submit capped loop");
+    assert_eq!(fence, 1);
+    let stats = engine.hw.last_amdgcn_stats();
+    assert!(stats.instructions_executed <= 65_536);
+    assert!(stats.workitems_executed <= 4096);
+    assert!(!stats.hit_endpgm);
+    unsafe {
+        assert_eq!(*((arena.base_va() + 4096 * 3) as *const u64), 0);
+    }
+}

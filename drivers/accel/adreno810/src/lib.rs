@@ -22,7 +22,9 @@ pub mod gmu;
 pub mod pm4;
 pub mod profiles;
 pub mod smmu;
+pub mod zc_adreno;
 
 pub use code_object::*;
 pub use device::*;
 pub use profiles::*;
+pub use zc_adreno::*;

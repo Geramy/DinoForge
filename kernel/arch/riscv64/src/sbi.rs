@@ -180,6 +180,19 @@ pub fn timer_ticks() -> u64 {
     }
 }
 
+/// Sub-tick monotonic clock in nanoseconds (`rdtime` @ 10 MHz = 100 ns/tick on QEMU `virt`).
+#[inline]
+pub fn now_ns() -> u64 {
+    #[cfg(target_arch = "riscv64")]
+    {
+        rdtime().saturating_mul(100)
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        timer_ticks().saturating_mul(10_000_000)
+    }
+}
+
 pub fn system_shutdown() -> ! {
     #[cfg(target_arch = "riscv64")]
     let _ = sbi_call(SBI_EXT_SRST, 0, 0, 0, 0);
@@ -250,36 +263,5 @@ impl IrqController for RiscvPlic {
     fn send_ipi(&mut self, target: CpuId, _vector: u8) {
         let mask = 1usize << (target.0 & 63);
         let _ = sbi_call(0x7350_49, 0, mask, 0, 0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::sync::atomic::AtomicU32;
-
-    static PLIC_IRQ_SEEN: AtomicU32 = AtomicU32::new(0);
-    static TIMER_HOOK_HITS: AtomicU32 = AtomicU32::new(0);
-
-    fn test_plic_handler(id: u32) {
-        PLIC_IRQ_SEEN.store(id, Ordering::SeqCst);
-    }
-
-    fn test_timer_hook() {
-        TIMER_HOOK_HITS.fetch_add(1, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn plic_irq_registration_and_timer_hook() {
-        register_irq_handler(10, test_plic_handler);
-        assert!(dispatch_registered_irq(10));
-        assert_eq!(PLIC_IRQ_SEEN.load(Ordering::SeqCst), 10);
-        unregister_irq_handler(10);
-        assert!(!dispatch_registered_irq(10));
-
-        let before = TIMER_HOOK_HITS.load(Ordering::SeqCst);
-        register_timer_hook(test_timer_hook);
-        on_timer_irq();
-        assert_eq!(TIMER_HOOK_HITS.load(Ordering::SeqCst), before + 1);
     }
 }

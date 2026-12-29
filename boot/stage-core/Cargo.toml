@@ -1,0 +1,13 @@
+[package]
+name = "boot-stage-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Arch-neutral #![no_std] DinoBoot stage-core library: CRTP PlatformBootBoard, FDT, FAT32, ramdisk, Tier-0 PKI verification, ELF64 loader, 4-level paging, and BootInfo handoff"
+
+[workspace]
+
+[dependencies]
+blake3 = { version = "1", default-features = false, features = ["pure"] }
+runtime-abi = { path = "../../runtime/abi" }
+kernel-crypto-pki = { path = "../../kernel/crypto-pki" }

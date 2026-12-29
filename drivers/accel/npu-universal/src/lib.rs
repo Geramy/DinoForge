@@ -12,13 +12,12 @@
 //!
 //! Pure `#![no_std]`, zero `alloc`, zero `dyn`, zero `#[cfg(target_arch)]`.
 
-#[cfg(test)]
-extern crate std;
-
 pub mod devices;
 pub mod engine;
 pub mod profiles;
+pub mod zc_npu;
 
 pub use devices::*;
 pub use engine::*;
 pub use profiles::*;
+pub use zc_npu::*;

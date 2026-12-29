@@ -20,10 +20,8 @@ pub mod sched;
 pub mod state;
 pub mod sync;
 pub mod syscall;
+pub mod sysconfig_rt;
 pub mod user_elf;
-
-#[cfg(test)]
-mod tests;
 
 // --- Public Re-exports (Zero Public API Regressions) ---
 
@@ -40,4 +38,5 @@ pub use state::{
 pub use syscall::sec_perm::{
     approve_consent_request, deny_consent_request, issue_consent_approval_token,
 };
+pub use syscall::sysconfig::approve_sysconfig_consent;
 pub use syscall::syscall_dispatch;

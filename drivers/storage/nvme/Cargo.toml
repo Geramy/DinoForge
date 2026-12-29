@@ -8,3 +8,6 @@ license = "MIT OR Apache-2.0"
 drv-pci = { path = "../../bus/pci" }
 kernel-driver-kit = { path = "../../../kernel/driver-kit" }
 kernel-hal = { path = "../../../kernel/hal" }
+
+[dev-dependencies]
+kernel-dino-fs = { path = "../../../kernel/fs/dino-fs" }

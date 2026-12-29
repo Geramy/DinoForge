@@ -17,10 +17,14 @@
 //!
 //! Zero `#[cfg(target_arch)]`, zero `dyn` vtables, 100% `#![no_std]`.
 
+pub mod devices;
 pub mod firmware;
 pub mod profiles;
 pub mod rings;
+pub mod zc_wifi;
 
+pub use devices::*;
 pub use firmware::*;
 pub use profiles::*;
 pub use rings::*;
+pub use zc_wifi::*;

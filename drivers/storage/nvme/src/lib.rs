@@ -7,9 +7,11 @@ pub mod cmds;
 pub mod pcie_nvme;
 pub mod sdmmc;
 pub mod ufs;
+pub mod zc_nvme;
 
 pub use ans2::*;
 pub use cmds::*;
 pub use pcie_nvme::*;
 pub use sdmmc::*;
 pub use ufs::*;
+pub use zc_nvme::*;

@@ -1,5 +1,6 @@
 //! Modern VirtIO 1.0+ PCI MMIO block leaf implementing CRTP `PciDriverHw` + `BlockHw`.
 
+use crate::multi::MULTI_FRAME_CAP;
 use crate::regs::{
     QUEUE_SIZE, VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO, VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN,
     VIRTIO_BLK_T_OUT, VIRTQ_DESC_F_NEXT, VIRTQ_DESC_F_WRITE, VirtioBlkReqHeader, VirtqAvail,
@@ -14,15 +15,19 @@ use kernel_hal::{DmaCoherency, FrameAllocator, HalError, PageTable, VirtAddr};
 
 /// Modern VirtIO 1.0+ PCI MMIO block leaf implementing CRTP `PciDriverHw` + `BlockHw`.
 pub struct VirtioBlkHw {
-    q: VirtQueueMem,
-    io_buf_phys: u64,
-    io_buf_virt: u64,
+    pub(crate) q: VirtQueueMem,
+    isr_cfg: Option<MmioRegion>,
+    pub(crate) io_buf_phys: u64,
+    pub(crate) io_buf_virt: u64,
+    pub(crate) multi_buf_phys: [u64; MULTI_FRAME_CAP],
+    pub(crate) multi_buf_virt: [u64; MULTI_FRAME_CAP],
+    pub(crate) multi_buf_count: usize,
     next_desc: u16,
-    avail_idx: u16,
-    last_used_idx: u16,
+    pub(crate) avail_idx: u16,
+    pub(crate) last_used_idx: u16,
     capacity_sectors: u64,
     flush_supported: bool,
-    read_only: bool,
+    pub(crate) read_only: bool,
 }
 
 pub type VirtioBlkDevice<D> = BlockEngine<VirtioBlkHw, D>;
@@ -47,13 +52,32 @@ impl PciDriverHw for VirtioBlkHw {
         let io_buf_virt = ctx.hhdm_offset + io_buf_phys;
         unsafe { core::ptr::write_bytes(io_buf_virt as *mut u8, 0, 4096) };
 
+        let mut multi_buf_phys = [0u64; MULTI_FRAME_CAP];
+        let mut multi_buf_virt = [0u64; MULTI_FRAME_CAP];
+        let mut multi_buf_count = 0usize;
+        while multi_buf_count < MULTI_FRAME_CAP {
+            let Some(frame) = ctx.alloc.alloc_frame() else {
+                break;
+            };
+            let phys = frame.as_u64();
+            let virt = ctx.hhdm_offset + phys;
+            unsafe { core::ptr::write_bytes(virt as *mut u8, 0, 4096) };
+            multi_buf_phys[multi_buf_count] = phys;
+            multi_buf_virt[multi_buf_count] = virt;
+            multi_buf_count += 1;
+        }
+
         transport.set_driver_ok();
         let capacity_sectors = transport.device_cfg.read64_lo_hi(0);
 
         Ok(Self {
             q,
+            isr_cfg: None,
             io_buf_phys,
             io_buf_virt,
+            multi_buf_phys,
+            multi_buf_virt,
+            multi_buf_count,
             next_desc: 0,
             avail_idx: 0,
             last_used_idx: 0,
@@ -76,8 +100,12 @@ impl VirtioBlkHw {
     ) -> Self {
         Self {
             q,
+            isr_cfg: None,
             io_buf_phys,
             io_buf_virt,
+            multi_buf_phys: [0; MULTI_FRAME_CAP],
+            multi_buf_virt: [0; MULTI_FRAME_CAP],
+            multi_buf_count: 0,
             next_desc: 0,
             avail_idx: 0,
             last_used_idx: 0,
@@ -89,6 +117,47 @@ impl VirtioBlkHw {
 
     pub const fn io_buf_virt(&self) -> u64 {
         self.io_buf_virt
+    }
+
+    pub const fn vq(&self) -> VirtQueueMem {
+        VirtQueueMem {
+            desc_virt: self.q.desc_virt,
+            avail_virt: self.q.avail_virt,
+            used_virt: self.q.used_virt,
+            notify_virt: self.q.notify_virt,
+        }
+    }
+
+    pub const fn vq_ref(&self) -> &VirtQueueMem {
+        &self.q
+    }
+
+    pub const fn notify_mmio_base(&self) -> u64 {
+        self.q.notify_virt
+    }
+
+    pub const fn with_isr_region(mut self, isr_cfg: MmioRegion) -> Self {
+        self.isr_cfg = Some(isr_cfg);
+        self
+    }
+
+    pub fn set_isr_region(&mut self, isr_cfg: Option<MmioRegion>) {
+        self.isr_cfg = isr_cfg;
+    }
+
+    pub const fn isr_cfg_base(&self) -> Option<u64> {
+        match self.isr_cfg {
+            Some(r) => Some(r.base()),
+            None => None,
+        }
+    }
+
+    pub const fn capacity_sectors(&self) -> u64 {
+        self.capacity_sectors
+    }
+
+    pub const fn is_flush_supported(&self) -> bool {
+        self.flush_supported
     }
 
     pub fn flush_supported(&self) -> bool {
@@ -103,10 +172,26 @@ impl VirtioBlkHw {
         self.next_desc
     }
 
-    fn alloc_desc_slot(&mut self) -> u16 {
+    pub(crate) fn alloc_desc_slot(&mut self) -> u16 {
         let idx = self.next_desc;
         self.next_desc = (self.next_desc + 1) % QUEUE_SIZE;
         idx
+    }
+
+    pub(crate) fn read_sector_dma<D: DmaCoherency>(
+        &mut self,
+        lba: u64,
+        buf: &mut [u8],
+    ) -> Result<(), HalError> {
+        self.hw_read_sector_with_dma::<D>(lba, buf)
+    }
+
+    pub(crate) fn write_sector_dma<D: DmaCoherency>(
+        &mut self,
+        lba: u64,
+        buf: &[u8],
+    ) -> Result<(), HalError> {
+        self.hw_write_sector_with_dma::<D>(lba, buf)
     }
 
     fn submit_chain(
@@ -268,6 +353,22 @@ impl BlockHw for VirtioBlkHw {
         }
         D::clean_for_device(VirtAddr::new(self.io_buf_virt), 1025);
         self.submit_chain(VIRTIO_BLK_T_OUT, lba, Some(0))
+    }
+
+    fn hw_read_sectors_with_dma<D: DmaCoherency>(
+        &mut self,
+        lba: u64,
+        buf: &mut [u8],
+    ) -> Result<(), HalError> {
+        self.read_sectors_batched::<D>(lba, buf)
+    }
+
+    fn hw_write_sectors_with_dma<D: DmaCoherency>(
+        &mut self,
+        lba: u64,
+        buf: &[u8],
+    ) -> Result<(), HalError> {
+        self.write_sectors_batched::<D>(lba, buf)
     }
 
     fn hw_flush(&mut self) -> Result<(), HalError> {

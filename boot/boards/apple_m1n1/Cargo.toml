@@ -1,0 +1,21 @@
+[package]
+name = "boot-board-apple-m1n1"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Apple Silicon m1n1 / ADT chainload board leaf for DinoForgeOS DinoBoot"
+
+[workspace]
+
+[dependencies]
+boot-stage-core = { path = "../../stage-core" }
+runtime-abi = { path = "../../../runtime/abi" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

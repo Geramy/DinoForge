@@ -6,6 +6,7 @@ pub mod config_pkt;
 pub mod descriptors;
 pub mod nhi;
 pub mod regs;
+pub mod zc_usb4;
 
 pub use config_pkt::{
     Usb4ConfigPacket, Usb4PathHopEntry, decode_config_packet, encode_config_packet,
@@ -24,3 +25,4 @@ pub use regs::{
     NHI_RING_SIZE, NhiRingDesc, USB4_LANE_ASYM_CTRL_DW, USB4_PDF_HOT_PLUG, USB4_PDF_NOTIFY,
     USB4_PDF_NOTIFY_ACK, USB4_PDF_READ_REQ, USB4_PDF_WRITE_REQ, Usb4ConfigSpace, Usb4LaneMode,
 };
+pub use zc_usb4::*;

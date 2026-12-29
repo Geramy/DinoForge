@@ -12,13 +12,12 @@
 //! Wires `apply_awb_srgb_pixel` ISP frame processing, dual-back sync, and exposure/ISO/AF/OIS
 //! hardware controls with zero `alloc`, zero `dyn`, and zero `#[cfg(target_arch)]`.
 
-#[cfg(test)]
-extern crate std;
-
 pub mod devices;
 pub mod engine;
 pub mod profiles;
+pub mod zc_camera;
 
 pub use devices::*;
 pub use engine::*;
 pub use profiles::*;
+pub use zc_camera::*;

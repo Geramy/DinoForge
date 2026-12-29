@@ -1,24 +1,22 @@
 use alloc::boxed::Box;
+use alloc::vec;
 use kernel_hal::{BlockDevice, HalError};
 
 use crate::crypto::superblock_checksum;
 use crate::layout::{
-    BLOCK_SIZE, DINOFS_MAGIC, DINOFS_VERSION, DinoInode, DinoSuperblock, MAX_INODES,
-    META_BLOCKS_PER_SLOT, META_SLOT_A_BLOCK, META_SLOT_B_BLOCK, SECTORS_PER_BLOCK,
+    BLOCK_SIZE, DINOFS_MAGIC, DINOFS_VERSION, DinoInode, DinoSuperblock, INODES_PER_BLOCK,
+    MAX_INODES, META_BLOCKS_PER_SLOT, META_SLOT_A_BLOCK, META_SLOT_B_BLOCK, SECTORS_PER_BLOCK,
     SUPERBLOCK_A_LBA, SUPERBLOCK_B_LBA, alloc_empty_inode_table,
 };
+
+pub(crate) const JOURNAL_BATCH_BLOCKS: usize = 8;
 
 pub(crate) fn read_block<B: BlockDevice>(
     dev: &mut B,
     block: u64,
     buf: &mut [u8; BLOCK_SIZE],
 ) -> Result<(), HalError> {
-    let base_lba = block * SECTORS_PER_BLOCK;
-    for s in 0..SECTORS_PER_BLOCK {
-        let off = (s as usize) * 512;
-        dev.read_sector(base_lba + s, &mut buf[off..off + 512])?;
-    }
-    Ok(())
+    dev.read_sectors(block * SECTORS_PER_BLOCK, buf)
 }
 
 pub(crate) fn write_block<B: BlockDevice>(
@@ -26,12 +24,29 @@ pub(crate) fn write_block<B: BlockDevice>(
     block: u64,
     buf: &[u8; BLOCK_SIZE],
 ) -> Result<(), HalError> {
-    let base_lba = block * SECTORS_PER_BLOCK;
-    for s in 0..SECTORS_PER_BLOCK {
-        let off = (s as usize) * 512;
-        dev.write_sector(base_lba + s, &buf[off..off + 512])?;
+    dev.write_sectors(block * SECTORS_PER_BLOCK, buf)
+}
+
+pub(crate) fn read_blocks<B: BlockDevice>(
+    dev: &mut B,
+    start_block: u64,
+    buf: &mut [u8],
+) -> Result<(), HalError> {
+    if !buf.len().is_multiple_of(BLOCK_SIZE) {
+        return Err(HalError::InvalidAlignment);
     }
-    Ok(())
+    dev.read_sectors(start_block * SECTORS_PER_BLOCK, buf)
+}
+
+pub(crate) fn write_blocks<B: BlockDevice>(
+    dev: &mut B,
+    start_block: u64,
+    buf: &[u8],
+) -> Result<(), HalError> {
+    if !buf.len().is_multiple_of(BLOCK_SIZE) {
+        return Err(HalError::InvalidAlignment);
+    }
+    dev.write_sectors(start_block * SECTORS_PER_BLOCK, buf)
 }
 
 pub(crate) fn read_inode_table_from_blocks<B: BlockDevice>(
@@ -41,20 +56,29 @@ pub(crate) fn read_inode_table_from_blocks<B: BlockDevice>(
     let mut inodes = alloc_empty_inode_table();
     let inode_sz = core::mem::size_of::<DinoInode>();
     let inodes_per_block = BLOCK_SIZE / inode_sz;
-    let mut meta_buf = [0u8; BLOCK_SIZE];
+    let total_blocks = META_BLOCKS_PER_SLOT as usize;
+    let mut batch_buf = vec![0u8; JOURNAL_BATCH_BLOCKS * BLOCK_SIZE];
 
-    for blk_idx in 0..META_BLOCKS_PER_SLOT {
-        read_block(dev, start_block + blk_idx, &mut meta_buf)?;
-        let base = (blk_idx as usize) * inodes_per_block;
-        for j in 0..inodes_per_block {
-            let idx = base + j;
-            if idx < MAX_INODES {
-                let off = j * inode_sz;
-                inodes[idx] = unsafe {
-                    core::ptr::read_unaligned(meta_buf.as_ptr().add(off) as *const DinoInode)
-                };
+    let mut blk_idx = 0usize;
+    while blk_idx < total_blocks {
+        let batch = (total_blocks - blk_idx).min(JOURNAL_BATCH_BLOCKS);
+        let slice = &mut batch_buf[..batch * BLOCK_SIZE];
+        read_blocks(dev, start_block + blk_idx as u64, slice)?;
+        for sub in 0..batch {
+            let cur_blk = blk_idx + sub;
+            let base = cur_blk * inodes_per_block;
+            let blk_off = sub * BLOCK_SIZE;
+            for j in 0..inodes_per_block {
+                let idx = base + j;
+                if idx < MAX_INODES {
+                    let off = blk_off + j * inode_sz;
+                    inodes[idx] = unsafe {
+                        core::ptr::read_unaligned(slice.as_ptr().add(off) as *const DinoInode)
+                    };
+                }
             }
         }
+        blk_idx += batch;
     }
     Ok(inodes)
 }
@@ -65,26 +89,35 @@ pub(crate) fn write_inode_table_to_blocks<B: BlockDevice>(
     inodes: &[DinoInode; MAX_INODES],
 ) -> Result<(), HalError> {
     let inode_sz = core::mem::size_of::<DinoInode>();
-    let inodes_per_block = BLOCK_SIZE / inode_sz;
-    let mut meta_buf = [0u8; BLOCK_SIZE];
+    let inodes_per_block = INODES_PER_BLOCK;
+    let total_blocks = META_BLOCKS_PER_SLOT as usize;
+    let mut batch_buf = vec![0u8; JOURNAL_BATCH_BLOCKS * BLOCK_SIZE];
 
-    for blk_idx in 0..META_BLOCKS_PER_SLOT {
-        meta_buf.fill(0);
-        let base = (blk_idx as usize) * inodes_per_block;
-        for j in 0..inodes_per_block {
-            let idx = base + j;
-            if idx < MAX_INODES {
-                let off = j * inode_sz;
-                let bytes = unsafe {
-                    core::slice::from_raw_parts(
-                        (&inodes[idx] as *const DinoInode) as *const u8,
-                        inode_sz,
-                    )
-                };
-                meta_buf[off..off + inode_sz].copy_from_slice(bytes);
+    let mut blk_idx = 0usize;
+    while blk_idx < total_blocks {
+        let batch = (total_blocks - blk_idx).min(JOURNAL_BATCH_BLOCKS);
+        let slice = &mut batch_buf[..batch * BLOCK_SIZE];
+        slice.fill(0);
+        for sub in 0..batch {
+            let cur_blk = blk_idx + sub;
+            let base = cur_blk * inodes_per_block;
+            let blk_off = sub * BLOCK_SIZE;
+            for j in 0..inodes_per_block {
+                let idx = base + j;
+                if idx < MAX_INODES {
+                    let off = blk_off + j * inode_sz;
+                    let bytes = unsafe {
+                        core::slice::from_raw_parts(
+                            (&inodes[idx] as *const DinoInode) as *const u8,
+                            inode_sz,
+                        )
+                    };
+                    slice[off..off + inode_sz].copy_from_slice(bytes);
+                }
             }
         }
-        write_block(dev, start_block + blk_idx, &meta_buf)?;
+        write_blocks(dev, start_block + blk_idx as u64, slice)?;
+        blk_idx += batch;
     }
     Ok(())
 }

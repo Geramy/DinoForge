@@ -18,6 +18,8 @@
 
 pub mod dsp;
 pub mod gpr;
+pub mod zc_lpass;
 
 pub use dsp::*;
 pub use gpr::*;
+pub use zc_lpass::*;

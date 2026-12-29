@@ -1,0 +1,24 @@
+[package]
+name = "boot-board-tegra210-switch1"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Profile-driven #![no_std] NVIDIA Tegra X1 (T210/T210B01) DinoBoot board: BPMP ARMv4T payload, CAR/PMC, MAX77620 PMIC, EMC/MC LPDDR4/4X, SDMMC1, DC0+MIPI-DSI, EL3/PSCI/GICv2"
+
+[workspace]
+
+[dependencies]
+boot-stage-core = { path = "../../stage-core" }
+kernel-crypto-pki = { path = "../../../kernel/crypto-pki" }
+kernel-driver-kit = { path = "../../../kernel/driver-kit" }
+kernel-hal = { path = "../../../kernel/hal" }
+runtime-abi = { path = "../../../runtime/abi" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

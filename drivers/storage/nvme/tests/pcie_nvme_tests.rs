@@ -125,3 +125,141 @@ fn cqe_cid_mismatch_and_cfs_fault_are_rejected() {
         Err(HalError::Unsupported)
     );
 }
+
+#[test]
+fn nvme_queue_full_ring_wrap_and_phase_flip_keeps_cid_in_sync() {
+    use drv_nvme::{NVME_NVM_WRITE, QUEUE_DEPTH};
+
+    let mut regs_buf = vec![0u8; 0x2000];
+    let mut sq_buf = vec![0u8; NVME_PAGE_SIZE];
+    let mut cq_buf = vec![0u8; NVME_PAGE_SIZE];
+    let regs = MmioRegion::new(regs_buf.as_mut_ptr() as u64);
+
+    let mut q = NvmeQueue::from_virt(sq_buf.as_mut_ptr() as u64, cq_buf.as_mut_ptr() as u64, 1, 100);
+    let cq_slice = unsafe {
+        core::slice::from_raw_parts_mut(cq_buf.as_mut_ptr() as *mut NvmeCqe, QUEUE_DEPTH)
+    };
+
+    // Simulate >2 full wraps across phase 1 -> 0 -> 1 cleanly without stale-CID desync.
+    for step in 0..(QUEUE_DEPTH * 2 + 4) {
+        let slot = step % QUEUE_DEPTH;
+        let expected_phase = if ((step / QUEUE_DEPTH) % 2) == 0 { 1u32 } else { 0u32 };
+        let cid = (100 + step) as u32;
+        cq_slice[slot] = NvmeCqe {
+            dw0: 0,
+            dw1: 0,
+            sq_head_id: ((slot + 1) % QUEUE_DEPTH) as u32,
+            cid_status: (expected_phase << 16) | cid,
+        };
+        let cqe = q
+            .submit_and_wait(
+                &regs,
+                4,
+                NvmeCmd::nvm_rw(NVME_NVM_WRITE, 1, 2048 + (step as u64) * 8, 8, 0x4100_0000, 0),
+            )
+            .expect("wrapped write completion matches CID & phase");
+        assert_eq!(cqe.cid(), cid as u16);
+        assert!(cqe.is_ok());
+    }
+}
+
+#[test]
+fn nvme_prp_64k_single_command_encodes_list_and_executes_detached_io() {
+    use drv_nvme::{
+        NVME_NVM_WRITE, NvmeHw, NvmePrpList, QUEUE_DEPTH, encode_prp_64k,
+    };
+    use kernel_hal::{DmaCoherency, VirtAddr};
+
+    struct TestDma;
+    impl DmaCoherency for TestDma {
+        const COHERENT: bool = true;
+        fn clean_for_device(_: VirtAddr, _: usize) {}
+        fn invalidate_from_device(_: VirtAddr, _: usize) {}
+    }
+
+    let mut prp_list = NvmePrpList::zeroed();
+    let mut page_pas = [0u64; 16];
+    for (i, slot) in page_pas.iter_mut().enumerate() {
+        // Non-contiguous physical pages to prove PRP list scatters across all 16 entries.
+        *slot = 0x2000_0000 + ((15 - i) as u64) * 0x2000;
+    }
+    let prp_list_phys = 0x1000_8000u64;
+    let (prp1, prp2) = encode_prp_64k(&page_pas, prp_list_phys, &mut prp_list).unwrap();
+    assert_eq!(prp1, page_pas[0]);
+    assert_eq!(prp2, prp_list_phys);
+    assert_eq!(&prp_list.entries[..15], &page_pas[1..16]);
+    assert_eq!(prp_list.entries[15], 0);
+
+    let mut bad = page_pas;
+    bad[7] |= 0x200;
+    assert_eq!(
+        encode_prp_64k(&bad, prp_list_phys, &mut prp_list),
+        Err(HalError::InvalidAlignment)
+    );
+    assert_eq!(
+        encode_prp_64k(&page_pas, 0x1000_8004, &mut prp_list),
+        Err(HalError::InvalidAlignment)
+    );
+
+    let mut regs_buf = vec![0u8; 0x2000];
+    let mut sq_buf = vec![0u8; NVME_PAGE_SIZE];
+    let mut cq_buf = vec![0u8; NVME_PAGE_SIZE];
+    let regs = MmioRegion::new(regs_buf.as_mut_ptr() as u64);
+    let admin_q = NvmeQueue::from_virt(0, 0, 0, 1);
+    let io_q = NvmeQueue::from_virt(sq_buf.as_mut_ptr() as u64, cq_buf.as_mut_ptr() as u64, 1, 50);
+
+    let cq_slice = unsafe {
+        core::slice::from_raw_parts_mut(cq_buf.as_mut_ptr() as *mut NvmeCqe, QUEUE_DEPTH)
+    };
+    let sq_slice = unsafe {
+        core::slice::from_raw_parts(sq_buf.as_ptr() as *const NvmeCmd, QUEUE_DEPTH)
+    };
+    cq_slice[0] = NvmeCqe {
+        dw0: 0,
+        dw1: 0,
+        sq_head_id: 1,
+        cid_status: (1 << 16) | 50,
+    };
+    cq_slice[1] = NvmeCqe {
+        dw0: 0,
+        dw1: 0,
+        sq_head_id: 2,
+        cid_status: (1 << 16) | 51,
+    };
+
+    let mut hw = NvmeHw::with_detached_io(
+        regs,
+        4,
+        admin_q,
+        io_q,
+        (&raw mut prp_list) as usize as u64,
+        prp_list_phys,
+        512,
+        8192,
+    );
+    hw.write_64k_prp::<TestDma>(2048, &page_pas, 0x8000_0000).unwrap();
+    let w_cmd = sq_slice[0];
+    assert_eq!(w_cmd.opcode(), NVME_NVM_WRITE);
+    assert_eq!(w_cmd.prp1, page_pas[0]);
+    assert_eq!(w_cmd.prp2, prp_list_phys);
+    assert_eq!(w_cmd.cdw10, 2048);
+    assert_eq!(w_cmd.cdw12, 127); // 128 * 512B = 64 KiB -> NLB = 127
+
+    hw.read_64k_prp::<TestDma>(2048, &page_pas, 0x8000_0000).unwrap();
+    let r_cmd = sq_slice[1];
+    assert_eq!(r_cmd.opcode(), NVME_NVM_READ);
+    assert_eq!(r_cmd.prp1, page_pas[0]);
+    assert_eq!(r_cmd.prp2, prp_list_phys);
+    assert_eq!(r_cmd.cdw10, 2048);
+    assert_eq!(r_cmd.cdw12, 127);
+
+    // Out-of-bounds LBA or unaligned buffer VA rejects cleanly.
+    assert_eq!(
+        hw.read_64k_prp::<TestDma>(8100, &page_pas, 0x8000_0000),
+        Err(HalError::InvalidAlignment)
+    );
+    assert_eq!(
+        hw.write_64k_prp::<TestDma>(2048, &page_pas, 0x8000_0800),
+        Err(HalError::InvalidAlignment)
+    );
+}

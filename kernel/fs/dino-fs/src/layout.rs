@@ -4,7 +4,7 @@ use core::fmt;
 use kernel_hal::HalError;
 
 pub const DINOFS_MAGIC: [u8; 8] = *b"DINOFS01";
-pub const DINOFS_VERSION: u32 = 3;
+pub const DINOFS_VERSION: u32 = 4;
 pub const BLOCK_SIZE: usize = 4096;
 pub const SECTORS_PER_BLOCK: u64 = 8;
 
@@ -12,15 +12,17 @@ pub const SECTORS_PER_BLOCK: u64 = 8;
 pub const SUPERBLOCK_A_LBA: u64 = 8;
 pub const SUPERBLOCK_B_LBA: u64 = 9;
 
-pub const MAX_INODES: usize = 256; // 256 * 256B = 65536B = 16 full CoW metadata blocks
-pub const MAX_NAME_LEN: usize = 96;
-pub const MAX_EXTENTS: usize = 4;
+pub const MAX_INODES: usize = 4096;
+pub const MAX_NAME_LEN: usize = 256;
+pub const MAX_EXTENTS: usize = 16;
 pub const MAX_SNAPSHOTS: usize = 8;
 
 pub const META_BLOCKS_PER_SLOT: u64 = 16;
 pub const META_SLOT_A_BLOCK: u64 = 2; // Blocks 2..18
 pub const META_SLOT_B_BLOCK: u64 = META_SLOT_A_BLOCK + META_BLOCKS_PER_SLOT; // Blocks 18..34
 pub const FIRST_DATA_BLOCK: u64 = META_SLOT_B_BLOCK + META_BLOCKS_PER_SLOT; // Block 34
+pub const INODES_PER_BLOCK: usize = BLOCK_SIZE / core::mem::size_of::<DinoInode>();
+pub const INLINE_INODES: usize = (META_BLOCKS_PER_SLOT as usize) * INODES_PER_BLOCK;
 
 pub const INODE_FILE: u8 = 1;
 pub const INODE_DIR: u8 = 2;
@@ -119,36 +121,51 @@ pub struct DinoSuperblock {
     pub crc32c: u32,
     pub _pad: u32,
     pub snapshots: [DinoSnapshot; MAX_SNAPSHOTS],
+    /// Start block of CoW-persisted extended inode table for inodes `INLINE_INODES..MAX_INODES`
+    /// (`0` when `<= INLINE_INODES` inodes are active).
+    pub ext_meta_block: u64,
+    /// Number of 4 KiB blocks in the active extended inode table.
+    pub ext_meta_blocks: u32,
+    /// Configured total inode capacity (`MAX_INODES`).
+    pub max_inodes: u32,
+    /// Extended inode block counts for each persisted snapshot slot.
+    pub snap_ext_blocks: [u16; MAX_SNAPSHOTS],
 }
 
-const _: () = assert!(core::mem::size_of::<DinoSuperblock>() == 456);
+const _: () = assert!(core::mem::size_of::<DinoSuperblock>() == 488);
 const _: () = assert!(core::mem::size_of::<DinoSuperblock>() <= 512);
 
-/// 256-byte DinoFS v3 inode supporting 96-byte hierarchical paths, 4 non-contiguous extents,
-/// 4-class FBE metadata, monotonic `write_epoch`, and 16-byte Poly1305 AEAD authentication tag.
+/// 512-byte DinoFS v4 inode supporting 256-byte hierarchical paths, 16 non-contiguous extents,
+/// POSIX hardlink reference counts (`nlink`, `inode_id`), 4-class FBE metadata, monotonic
+/// `write_epoch`, and 16-byte Poly1305 AEAD authentication tag.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DinoInode {
     pub in_use: u8,
     pub kind: u8,             // 1 = file, 2 = dir, 3 = snapshot_ref
-    pub name_len: u8,
+    pub name_len: u16,
     pub protection_class: u8, // 0=Plain, 1=ClassD, 2=ClassS, 3=ClassC, 4=ClassA(Vault)
+    pub _pad0: u8,
     pub owner_id: u16,
     pub alloc_group: u16,
+    pub nlink: u16,
     pub data_crc32c: u32,
     pub size_bytes: u32,
+    pub inode_id: u32,
     pub write_epoch: u64,
     pub extents: [DinoExtent; MAX_EXTENTS],
     pub aead_tag: [u8; 16],
     pub name: [u8; MAX_NAME_LEN],
-    pub _rsvd: [u8; 72],
+    /// Stored POSIX permission bits `(mode & 0o7777) | 0x8000` when explicitly set (`0` = default `0o755`).
+    pub posix_mode: u16,
+    pub _rsvd: [u8; 14],
 }
 
-const _: () = assert!(core::mem::size_of::<DinoInode>() == 256);
-const _: () = assert!(
-    MAX_INODES * core::mem::size_of::<DinoInode>()
-        == (META_BLOCKS_PER_SLOT as usize) * BLOCK_SIZE
-);
+const _: () = assert!(core::mem::size_of::<DinoInode>() == 512);
+const _: () = assert!(BLOCK_SIZE % core::mem::size_of::<DinoInode>() == 0);
+const _: () = assert!(MAX_INODES >= 4096);
+const _: () = assert!(MAX_NAME_LEN >= 256);
+const _: () = assert!(MAX_EXTENTS >= 16);
 
 impl DinoInode {
     pub const fn empty() -> Self {
@@ -157,15 +174,51 @@ impl DinoInode {
             kind: 0,
             name_len: 0,
             protection_class: 0,
+            _pad0: 0,
             owner_id: 0,
             alloc_group: 0,
+            nlink: 0,
             data_crc32c: 0,
             size_bytes: 0,
+            inode_id: 0,
             write_epoch: 0,
             extents: [DinoExtent::empty(); MAX_EXTENTS],
             aead_tag: [0; 16],
             name: [0; MAX_NAME_LEN],
-            _rsvd: [0; 72],
+            posix_mode: 0,
+            _rsvd: [0; 14],
+        }
+    }
+
+    /// Returns stored POSIX mode bits `(0..=0o7777)` when explicitly configured, or `None` if default.
+    #[inline]
+    pub const fn explicit_posix_mode(&self) -> Option<u32> {
+        if (self.posix_mode & 0x8000) != 0 {
+            Some((self.posix_mode & 0o7777) as u32)
+        } else {
+            None
+        }
+    }
+
+    /// Returns effective POSIX mode bits (`0o755` default when unset).
+    #[inline]
+    pub const fn effective_posix_mode(&self) -> u32 {
+        match self.explicit_posix_mode() {
+            Some(m) => m,
+            None => 0o755,
+        }
+    }
+
+    /// Returns the effective POSIX hardlink count (`>= 1` for active entries, `0` when unused).
+    /// Treats legacy/offline-packed entries with `nlink == 0` as `1`.
+    #[inline]
+    pub const fn effective_nlink(&self) -> u16 {
+        if self.in_use == 0 {
+            0
+        } else if self.nlink == 0 {
+            1
+        } else {
+            self.nlink
         }
     }
 

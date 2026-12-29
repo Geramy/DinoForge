@@ -111,6 +111,11 @@ impl Arch for Riscv64Arch {
         sbi::timer_ticks()
     }
 
+    #[inline]
+    fn now_ns() -> u64 {
+        sbi::now_ns()
+    }
+
     fn register_timer_hook(hook: fn()) {
         sbi::register_timer_hook(hook);
     }
@@ -164,6 +169,30 @@ impl Arch for Riscv64Arch {
         unsafe {
             asm!("csrs sstatus, {}", in(reg) 1u64 << 1, options(nomem, nostack));
         }
+    }
+
+    fn save_and_disable_irqs() -> u64 {
+        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+        unsafe {
+            let sstatus: u64;
+            asm!("csrrci {}, sstatus, 2", out(reg) sstatus, options(nomem, nostack));
+            sstatus
+        }
+        #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
+        {
+            0
+        }
+    }
+
+    fn restore_irqs(state: u64) {
+        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+        unsafe {
+            if (state & (1u64 << 1)) != 0 {
+                asm!("csrs sstatus, {}", in(reg) 1u64 << 1, options(nomem, nostack));
+            }
+        }
+        #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
+        let _ = state;
     }
 
     fn halt_once() {

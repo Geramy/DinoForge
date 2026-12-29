@@ -25,11 +25,14 @@ drv-sec-apple-sep = { path = "../../drivers/sec/apple-sep" }
 drv-sec-tpm2 = { path = "../../drivers/sec/tpm2" }
 drv-usb-xhci = { path = "../../drivers/bus/usb-xhci" }
 drv-usb4 = { path = "../../drivers/bus/usb4" }
+drv-virtio-blk = { path = "../../drivers/storage/virtio-blk" }
 drv-virtio-gpu = { path = "../../drivers/display/virtio-gpu" }
 drv-virtio-input = { path = "../../drivers/input/virtio-input" }
+drv-virtio-net = { path = "../../drivers/net/virtio-net" }
 drv-touch-hid = { path = "../../drivers/input/touch-hid" }
 drv-wifi-universal = { path = "../../drivers/net/wifi-universal" }
 kernel-dino-fs = { path = "../fs/dino-fs" }
+kernel-crypto-pki = { path = "../crypto-pki" }
 kernel-driver-kit = { path = "../driver-kit" }
 kernel-hal = { path = "../hal" }
 kernel-net = { path = "../net" }

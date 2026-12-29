@@ -10,6 +10,7 @@ license = "MIT OR Apache-2.0"
 r-efi = "5"
 blake3 = { version = "1", default-features = false, features = ["pure"] }
 runtime-abi = { path = "../runtime/abi" }
+kernel-crypto-pki = { path = "../kernel/crypto-pki" }
 
 [profile.release]
 opt-level = "s"

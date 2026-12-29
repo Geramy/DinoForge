@@ -23,6 +23,8 @@
 pub mod offload;
 pub mod profiles;
 pub mod rings;
+pub mod zc_eth;
 
 pub use profiles::*;
 pub use rings::*;
+pub use zc_eth::*;

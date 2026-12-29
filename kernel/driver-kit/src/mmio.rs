@@ -15,32 +15,42 @@ impl MmioRegion {
 
     #[inline(always)]
     pub fn read8(&self, offset: u64) -> u8 {
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u8) }
+        unsafe { kernel_hal::mmio_read8(self.base + offset) }
     }
 
     #[inline(always)]
     pub fn write8(&self, offset: u64, val: u8) {
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u8, val) }
+        unsafe { kernel_hal::mmio_write8(self.base + offset, val) }
     }
 
     #[inline(always)]
     pub fn read16(&self, offset: u64) -> u16 {
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u16) }
+        unsafe { kernel_hal::mmio_read16(self.base + offset) }
     }
 
     #[inline(always)]
     pub fn write16(&self, offset: u64, val: u16) {
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u16, val) }
+        unsafe { kernel_hal::mmio_write16(self.base + offset, val) }
     }
 
     #[inline(always)]
     pub fn read32(&self, offset: u64) -> u32 {
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u32) }
+        unsafe { kernel_hal::mmio_read32(self.base + offset) }
     }
 
     #[inline(always)]
     pub fn write32(&self, offset: u64, val: u32) {
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u32, val) }
+        unsafe { kernel_hal::mmio_write32(self.base + offset, val) }
+    }
+
+    #[inline(always)]
+    pub fn read64(&self, offset: u64) -> u64 {
+        unsafe { kernel_hal::mmio_read64(self.base + offset) }
+    }
+
+    #[inline(always)]
+    pub fn write64(&self, offset: u64, val: u64) {
+        unsafe { kernel_hal::mmio_write64(self.base + offset, val) }
     }
 
     #[inline(always)]

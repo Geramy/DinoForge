@@ -1,6 +1,6 @@
 //! HSA/ROCm AQL packet definitions, Loom fast-path compute kernels, and AMDGCN dispatch executor.
 
-use crate::amdgcn::{execute_amdgcn_kernel, parse_hsaco_elf64};
+use crate::amdgcn::{AmdgcnExecStats, execute_amdgcn_kernel, parse_hsaco_elf64};
 use crate::device::RocjitsuSimHw;
 use core::mem::size_of;
 use core::sync::atomic::{Ordering, fence};
@@ -26,6 +26,12 @@ pub const LOOM_OP_SCALE_ADD_F32: u32 = 3;
 /// Sentinel threshold: `kernel_object < 0x10000` uses Loom fast-path opcodes;
 /// `kernel_object >= 0x10000` mapped in VMO RAM executes real AMDGCN `.hsaco` / GFX11/GFX9 bytecode.
 pub const LOOM_FASTPATH_KERNEL_THRESHOLD: u64 = 0x1_0000;
+/// Defensive ceiling on simulated AMDGCN work-items per synchronous AQL dispatch.
+pub const MAX_SIM_GRID_WORKITEMS: u32 = 4096;
+/// Defensive ceiling on Loom fast-path vector elements per dispatch (4 MiB of `u32` elements).
+const MAX_LOOM_FASTPATH_COUNT: usize = 1_048_576;
+/// Magic header for Loom IR/binary containers (`LBIN`), which are not AMDGCN ISA.
+const LOOM_BIN_MAGIC: &[u8; 4] = b"LBIN";
 
 /// Exact 64-byte HSA/ROCm AQL Kernel Dispatch Packet (`hsa_kernel_dispatch_packet_t`).
 #[repr(C, align(64))]
@@ -107,37 +113,39 @@ pub(crate) fn execute_aql_packet(hw: &mut RocjitsuSimHw, pkt_va: u64) {
     let pkt = unsafe { core::ptr::read_unaligned(pkt_va as *const HsaAqlPacket) };
 
     if pkt.packet_type() == HSA_PACKET_TYPE_KERNEL_DISPATCH && pkt.kernarg_address != 0 {
+        let mut rejected_kernel_blob = false;
         let mut ran_amdgcn = false;
 
         if pkt.kernel_object >= LOOM_FASTPATH_KERNEL_THRESHOLD
             && let Some((code_va, code_len)) = hw.resolve_vmo_slice(pkt.kernel_object)
         {
             let raw = unsafe { core::slice::from_raw_parts(code_va as *const u8, code_len) };
-            if let Some(hsaco) = parse_hsaco_elf64(raw) {
+            if raw.starts_with(LOOM_BIN_MAGIC) {
+                // `LBIN` is a Loom container, never raw AMDGCN ISA: reject cleanly without
+                // interpreting header/IR bytes or falling through onto shader uniforms.
+                hw.set_last_amdgcn_stats(AmdgcnExecStats::default());
+                rejected_kernel_blob = true;
+            } else if let Some(hsaco) = parse_hsaco_elf64(raw) {
+                let capped_grid = pkt.grid_size_x.clamp(1, MAX_SIM_GRID_WORKITEMS);
                 let stats = execute_amdgcn_kernel(
                     hsaco.text_bytes,
                     pkt.kernarg_address,
-                    pkt.grid_size_x.max(1),
+                    capped_grid,
                     pkt.workgroup_size_x.max(1),
                     hw,
                 );
                 hw.set_last_amdgcn_stats(stats);
                 ran_amdgcn = stats.hit_endpgm && stats.stores_executed > 0;
-            } else if raw.len() >= 4 {
-                // Raw GFX11/GFX9 bytecode stream directly loaded into VMO
-                let stats = execute_amdgcn_kernel(
-                    raw,
-                    pkt.kernarg_address,
-                    pkt.grid_size_x.max(1),
-                    pkt.workgroup_size_x.max(1),
-                    hw,
-                );
-                hw.set_last_amdgcn_stats(stats);
-                ran_amdgcn = stats.hit_endpgm && stats.stores_executed > 0;
+            } else {
+                // Non-`.hsaco` mapped kernel_object blob (e.g. truncated/non-AMDGPU ELF or
+                // unknown container): never execute arbitrary header bytes as AMDGCN ISA.
+                hw.set_last_amdgcn_stats(AmdgcnExecStats::default());
+                rejected_kernel_blob = true;
             }
         }
 
         if !ran_amdgcn
+            && !rejected_kernel_blob
             && let Some(args_va) =
                 hw.translate_iova_range(pkt.kernarg_address, size_of::<LoomKernArgs>())
         {
@@ -170,7 +178,7 @@ pub(crate) fn execute_aql_packet(hw: &mut RocjitsuSimHw, pkt_va: u64) {
 }
 
 fn execute_loom_kernel(hw: &RocjitsuSimHw, args: &LoomKernArgs) {
-    let count = args.count as usize;
+    let count = (args.count as usize).min(MAX_LOOM_FASTPATH_COUNT);
     if count == 0 {
         return;
     }

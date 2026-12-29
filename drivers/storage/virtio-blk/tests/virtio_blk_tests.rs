@@ -167,3 +167,96 @@ fn dma_bounce_buffer_hook_points_to_real_io_buffer() {
     assert_eq!(VIRTIO_BLK_F_FLUSH, 1 << 9);
     assert_eq!(VIRTIO_BLK_T_FLUSH, 4);
 }
+
+#[test]
+fn multi_sector_32k_batches_into_single_virtio_doorbell() {
+    let (hw, desc, avail, used, _notify, io_buf) = make_mock_virtio(true, false);
+    let mut frames = vec![vec![0u8; 4096]; 8];
+    let phys: Vec<u64> = frames.iter_mut().map(|f| f.as_mut_ptr() as u64).collect();
+    let virt = phys.clone();
+    let hw = hw.with_multi_bufs(&phys, &virt);
+
+    let desc_ptr = desc.as_ptr() as usize;
+    let avail_ptr = avail.as_ptr() as usize;
+    let used_ptr = used.as_ptr() as usize;
+    let io_ptr = io_buf.as_ptr() as usize;
+    let mut eng = BlockEngine::<VirtioBlkHw, TrackingCoherency>::new(hw);
+
+    let responder = std::thread::spawn(move || {
+        let mut seen_avail = 0u16;
+        let mut observed = Vec::new();
+        let mut disk = vec![0u8; 128 * 512];
+        while observed.len() < 2 {
+            let avail_ref = unsafe { &*(avail_ptr as *const VirtqAvail) };
+            let cur_idx = unsafe { core::ptr::read_volatile(&avail_ref.idx) };
+            if cur_idx != seen_avail {
+                fence(Ordering::Acquire);
+                let slot = (seen_avail % QUEUE_SIZE) as usize;
+                let head = unsafe { core::ptr::read_volatile(&avail_ref.ring[slot]) };
+                let descs = unsafe {
+                    core::slice::from_raw_parts(desc_ptr as *const VirtqDesc, QUEUE_SIZE as usize)
+                };
+                let hdr =
+                    unsafe { core::ptr::read_volatile(io_ptr as *const VirtioBlkReqHeader) };
+                let mut chain_len = 1usize;
+                let mut cur = head;
+                let mut disk_off = (hdr.sector as usize) * 512;
+                let mut total_bytes = 0usize;
+                while (descs[cur as usize].flags & VIRTQ_DESC_F_NEXT) != 0 {
+                    let next = descs[cur as usize].next;
+                    let d = descs[next as usize];
+                    if (d.flags & VIRTQ_DESC_F_NEXT) != 0 {
+                        if hdr.req_type == VIRTIO_BLK_T_OUT {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    d.addr as *const u8,
+                                    disk.as_mut_ptr().add(disk_off),
+                                    d.len as usize,
+                                );
+                            }
+                        } else if hdr.req_type == VIRTIO_BLK_T_IN {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    disk.as_ptr().add(disk_off),
+                                    d.addr as *mut u8,
+                                    d.len as usize,
+                                );
+                            }
+                        }
+                        disk_off += d.len as usize;
+                        total_bytes += d.len as usize;
+                    }
+                    cur = next;
+                    chain_len += 1;
+                }
+                unsafe {
+                    ((io_ptr + 1024) as *mut u8).write_volatile(0);
+                }
+                observed.push((hdr.req_type, hdr.sector, chain_len, total_bytes));
+                seen_avail = seen_avail.wrapping_add(1);
+                fence(Ordering::Release);
+                let used_ref = unsafe { &mut *(used_ptr as *mut VirtqUsed) };
+                unsafe { core::ptr::write_volatile(&mut used_ref.idx, seen_avail) };
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        observed
+    });
+
+    let mut tx = vec![0u8; 32 * 1024];
+    for (i, b) in tx.iter_mut().enumerate() {
+        *b = ((i * 17 + 3) & 0xFF) as u8;
+    }
+    eng.write_sectors(16, &tx).expect("write_sectors 32K");
+
+    let mut rx = vec![0u8; 32 * 1024];
+    eng.read_sectors(16, &mut rx).expect("read_sectors 32K");
+    assert_eq!(rx, tx);
+
+    let observed = responder.join().unwrap();
+    assert_eq!(observed.len(), 2);
+    // 1 header + 8 x 4K data descriptors + 1 status = 10 descriptors in a SINGLE doorbell per 32K op!
+    assert_eq!(observed[0], (VIRTIO_BLK_T_OUT, 16, 10, 32 * 1024));
+    assert_eq!(observed[1], (VIRTIO_BLK_T_IN, 16, 10, 32 * 1024));
+}

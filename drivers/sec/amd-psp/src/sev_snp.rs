@@ -1,5 +1,21 @@
 //! AMD SEV-SNP CPUID capability probing, Reverse Map Table (`RmpEntry`), and attestation reports.
 
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+/// Zero-`dyn` static-dispatch trait implemented by architecture crates / boards that can query
+/// AMD Encrypted Memory Capabilities (`CPUID 0x8000_001F`).
+pub trait SevSnpCpuidProbe {
+    fn probe_sev_snp(&self) -> SevSnpInfo;
+}
+
+static CPUID_PROVIDER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Registers an architecture-supplied CPUID `0x8000_001F` provider callback cleanly from `kernel/arch/x86_64`
+/// so `drv-sec-amd-psp` remains 100% ISA-agnostic with zero `#[cfg(target_arch)]`.
+pub fn register_sev_snp_cpuid_provider(provider: fn() -> SevSnpInfo) {
+    CPUID_PROVIDER.store(provider as *mut (), Ordering::Release);
+}
+
 /// Decoded AMD Encrypted Memory Capabilities from CPUID leaf `0x8000_001F`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SevSnpInfo {
@@ -37,30 +53,22 @@ impl SevSnpInfo {
     }
 }
 
-/// Safely probes AMD CPUID leaf `0x8000_001F` on `x86_64` hosts; returns clean defaults elsewhere.
+/// Queries AMD Encrypted Memory Capabilities using a static-dispatch `SevSnpCpuidProbe` implementation.
+pub fn probe_cpuid_8000_001f_with<P: SevSnpCpuidProbe>(probe: &P) -> SevSnpInfo {
+    probe.probe_sev_snp()
+}
+
+/// Queries AMD CPUID leaf `0x8000_001F` via the registered arch provider; returns clean defaults
+/// when running on non-AMD/non-x86_64 platforms or before an arch provider is registered.
 pub fn probe_cpuid_8000_001f() -> SevSnpInfo {
-    #[cfg(target_arch = "x86_64")]
-    {
-        #[allow(unused_unsafe)]
-        let vendor = unsafe { core::arch::x86_64::__cpuid(0x0000_0000) };
-        let is_amd = vendor.ebx == 0x6874_7541
-            && vendor.edx == 0x6974_6E65
-            && vendor.ecx == 0x444D_4163;
-        if !is_amd {
-            return SevSnpInfo::default();
-        }
-        #[allow(unused_unsafe)]
-        let ext_max = unsafe { core::arch::x86_64::__cpuid(0x8000_0000) };
-        if ext_max.eax < 0x8000_001F {
-            return SevSnpInfo::default();
-        }
-        #[allow(unused_unsafe)]
-        let leaf = unsafe { core::arch::x86_64::__cpuid(0x8000_001F) };
-        SevSnpInfo::from_cpuid_regs(leaf.eax, leaf.ebx)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
+    let raw = CPUID_PROVIDER.load(Ordering::Acquire);
+    if raw.is_null() {
         SevSnpInfo::default()
+    } else {
+        // SAFETY: `CPUID_PROVIDER` is only ever populated with a `fn() -> SevSnpInfo` pointer via
+        // `register_sev_snp_cpuid_provider`.
+        let cb: fn() -> SevSnpInfo = unsafe { core::mem::transmute(raw) };
+        cb()
     }
 }
 

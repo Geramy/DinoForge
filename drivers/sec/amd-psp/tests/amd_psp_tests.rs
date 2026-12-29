@@ -3,8 +3,9 @@ use drv_sec_amd_psp::{
     AmdPspHw, CCP_TRNG_OUT_REG, PSP_C2P_READY_BIT, PSP_C2PMSG_32, PSP_C2PMSG_33, PSP_C2PMSG_34,
     PSP_CMD_DERIVE_HUK, PSP_CMD_GET_RANDOM, PSP_CMD_PCR_EXTEND, PSP_CMD_SEV_SNP_REPORT,
     PSP_STATUS_SUCCESS, PspC2pCmd, PspDeriveHukPayload, PspGetRandomPayload, PspPcrExtendPayload,
-    PspSnpReportPayload, RmpEntry, SevSnpAttestationReport, SevSnpInfo, SnpAttestationReport,
-    new_amd_psp_engine_with_cpuid, probe_cpuid_8000_001f,
+    PspSnpReportPayload, RmpEntry, SevSnpAttestationReport, SevSnpCpuidProbe, SevSnpInfo,
+    SnpAttestationReport, new_amd_psp_engine_with_cpuid, probe_cpuid_8000_001f,
+    probe_cpuid_8000_001f_with, register_sev_snp_cpuid_provider,
 };
 use kernel_driver_kit::mmio::MmioRegion;
 use kernel_driver_kit::sec_crtp::{SecurityHw, hash_256};
@@ -136,7 +137,24 @@ fn sev_snp_pte_mask_and_cpuid_decoding() {
     assert_eq!(info.phys_addr_reduction, 1);
     assert_eq!(info.c_bit_mask(), 1u64 << 51);
 
-    let _host_info = probe_cpuid_8000_001f();
+    struct MockCpuidProbe;
+    impl SevSnpCpuidProbe for MockCpuidProbe {
+        fn probe_sev_snp(&self) -> SevSnpInfo {
+            SevSnpInfo::from_cpuid_regs((1 << 4) | 1, 51)
+        }
+    }
+    let probed = probe_cpuid_8000_001f_with(&MockCpuidProbe);
+    assert!(probed.sev_snp);
+    assert_eq!(probed.c_bit_pos, 51);
+
+    fn mock_provider() -> SevSnpInfo {
+        SevSnpInfo::from_cpuid_regs(1 << 4, 47)
+    }
+    assert_eq!(probe_cpuid_8000_001f(), SevSnpInfo::default());
+    register_sev_snp_cpuid_provider(mock_provider);
+    let reg = probe_cpuid_8000_001f();
+    assert!(reg.sev_snp);
+    assert_eq!(reg.c_bit_pos, 47);
 }
 
 #[test]

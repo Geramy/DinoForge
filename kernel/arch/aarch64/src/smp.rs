@@ -5,6 +5,8 @@
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use kernel_hal::{CpuId, HalError};
+#[cfg(target_os = "none")]
+use kernel_hal::{PageTable as _, VirtAddr};
 
 /// ARM PSCI 64-bit `CPU_ON` function ID (DEN0022D).
 pub const PSCI_CPU_ON_64: u64 = 0xC400_0003;
@@ -22,6 +24,53 @@ const PSCI_INVALID_ADDRESS: i64 = -9;
 static PSCI_USE_SMC: AtomicBool = AtomicBool::new(false);
 static AP_ENTRY_CALLBACK: AtomicU64 = AtomicU64::new(0);
 static AP_ONLINE_COUNT: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "none")]
+static BSP_TTBR0: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "none")]
+const MAX_CPUS: usize = crate::syscall::MAX_CPUS;
+
+#[cfg(target_os = "none")]
+#[repr(C, align(16))]
+struct ApStack([u8; 32768]);
+
+#[cfg(target_os = "none")]
+static mut AP_STACKS: [ApStack; MAX_CPUS] = [const { ApStack([0; 32768]) }; MAX_CPUS];
+
+#[cfg(target_os = "none")]
+static mut AP_BOOT_ARGS: [ApBootArgs; MAX_CPUS] = [const {
+    ApBootArgs {
+        cpu_id: 0,
+        stack_top: 0,
+        vbar_el1: 0,
+        mair_el1: 0,
+        tcr_el1: 0,
+        ttbr0_el1: 0,
+        ttbr1_el1: 0,
+        entry_va: 0,
+    }
+}; MAX_CPUS];
+
+#[cfg(target_os = "none")]
+#[repr(C, align(16384))]
+struct BootTable([u64; 2048]);
+
+#[cfg(target_os = "none")]
+static mut AP_ID_L0: BootTable = BootTable([0; 2048]);
+#[cfg(target_os = "none")]
+static mut AP_ID_L1: BootTable = BootTable([0; 2048]);
+
+#[cfg(target_os = "none")]
+#[inline]
+unsafe fn clean_dcache_range(addr: u64, len: usize) {
+    let mut cur = addr & !63;
+    let end = addr.saturating_add(len as u64);
+    while cur < end {
+        unsafe { asm!("dc cvac, {}", in(reg) cur, options(nostack, preserves_flags)) };
+        cur += 64;
+    }
+    unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
+}
 
 /// Physical parameter block passed in `x0` (`context_id`) to [`dinoforge_aarch64_ap_entry`] via
 /// PSCI `CPU_ON`. Secondary cores read this before enabling the MMU, configure `VBAR_EL1`,
@@ -107,7 +156,25 @@ pub fn ap_online_count() -> u64 {
 /// Default Rust secondary-core entry target (`ap_entry(cpu_id)`) jumped to by [`dinoforge_aarch64_ap_entry`].
 #[unsafe(no_mangle)]
 pub extern "C" fn dinoforge_aarch64_ap_rust_entry(cpu_id: u64) -> ! {
+    #[cfg(target_os = "none")]
+    {
+        let ttbr0 = BSP_TTBR0.load(Ordering::Acquire);
+        unsafe {
+            asm!(
+                "dsb ish",
+                "msr ttbr0_el1, {}",
+                "isb",
+                "tlbi vmalle1is",
+                "dsb ish",
+                "isb",
+                in(reg) ttbr0,
+                options(nostack)
+            );
+        }
+    }
+    crate::arch::normalize_cpu_sysregs();
     crate::syscall::install_vectors();
+    crate::gic::init_secondary_cpu_gic_and_timer(cpu_id);
     AP_ONLINE_COUNT.fetch_add(1, Ordering::Release);
 
     let cb = AP_ENTRY_CALLBACK.load(Ordering::Acquire);
@@ -116,14 +183,7 @@ pub extern "C" fn dinoforge_aarch64_ap_rust_entry(cpu_id: u64) -> ! {
         entry(cpu_id);
     }
 
-    loop {
-        #[cfg(target_os = "none")]
-        unsafe {
-            asm!("msr daifclr, #2; wfi", options(nomem, nostack));
-        }
-        #[cfg(not(target_os = "none"))]
-        core::hint::spin_loop();
-    }
+    crate::syscall::invoke_kernel_ap_idle(cpu_id);
 }
 
 /// Captures the BSP's current `VBAR_EL1`, `MAIR_EL1`, `TCR_EL1`, `TTBR0_EL1`, `TTBR1_EL1` into an
@@ -215,8 +275,95 @@ pub fn psci_cpu_on(target_mpidr: u64, entry_phys: u64, context_id: u64) -> Resul
 }
 
 /// Starts a secondary AArch64 core identified by `core_id` (MPIDR Aff0) at `entry_phys`.
+///
+/// When `entry_phys == 0`, builds an identity-mapped bootstrap `TTBR0` covering
+/// [`dinoforge_aarch64_ap_entry`], prepares per-CPU [`ApBootArgs`] and a 16 KiB stack,
+/// cleans D-cache lines to PoC, and invokes PSCI `CPU_ON`.
+pub fn start_secondary_core_ps<const PAGE_SIZE_BYTES: usize>(
+    core_id: CpuId,
+    entry_phys: u64,
+) -> Result<(), HalError> {
+    if entry_phys != 0 {
+        return psci_cpu_on(core_id.0 as u64, entry_phys, 0);
+    }
+
+    #[cfg(target_os = "none")]
+    {
+        const HHDM_OFFSET: u64 = 0xffff_8000_0000_0000;
+        let pt = crate::paging::Aarch64PageTable::<PAGE_SIZE_BYTES>::from_active();
+        let va_to_pa = |va: u64| -> u64 {
+            if let Some(pa) = pt.translate(VirtAddr::new(va)) {
+                pa.as_u64()
+            } else if va >= HHDM_OFFSET && va < 0xffff_ffff_0000_0000 {
+                va - HHDM_OFFSET
+            } else {
+                va
+            }
+        };
+
+        let entry_va = dinoforge_aarch64_ap_entry as *const () as usize as u64;
+        let real_entry_phys = va_to_pa(entry_va);
+
+        let idx = (core_id.0 as usize).min(MAX_CPUS - 1);
+        let stack_top = unsafe { (&raw const AP_STACKS[idx].0) as usize as u64 + 32768 };
+        let mut args = prepare_ap_boot_args(core_id.0 as u64, stack_top);
+        BSP_TTBR0.store(args.ttbr0_el1, Ordering::Release);
+
+        // Build minimal identity TTBR0 so instructions immediately following SCTLR.M=1 fetch safely.
+        let (l0_pa, l1_pa, args_phys) = unsafe {
+            let l0_pa = va_to_pa((&raw const AP_ID_L0.0) as usize as u64);
+            let l1_pa = va_to_pa((&raw const AP_ID_L1.0) as usize as u64);
+            let l0 = &mut *(&raw mut AP_ID_L0.0);
+            let l1 = &mut *(&raw mut AP_ID_L1.0);
+            l0.fill(0);
+            l1.fill(0);
+            if PAGE_SIZE_BYTES == 16384 {
+                let l1_idx = ((real_entry_phys >> 36) & 0x7FF) as usize;
+                let l2_idx = ((real_entry_phys >> 25) & 0x7FF) as usize;
+                l0[l1_idx] = (l1_pa & 0x0000_FFFF_FFFF_C000) | 0b11;
+                let block_base = real_entry_phys & !((1u64 << 25) - 1);
+                l1[l2_idx] = block_base | (0b11 << 8) | (1 << 10) | 0b01;
+            } else {
+                let l0_idx = ((real_entry_phys >> 39) & 0x1FF) as usize;
+                let l1_idx = ((real_entry_phys >> 30) & 0x1FF) as usize;
+                l0[l0_idx] = (l1_pa & 0x0000_FFFF_FFFF_F000) | 0b11;
+                let block_base = real_entry_phys & !((1u64 << 30) - 1);
+                l1[l1_idx] = block_base | (0b11 << 8) | (1 << 10) | 0b01;
+            }
+            args.ttbr0_el1 = l0_pa;
+            AP_BOOT_ARGS[idx] = args;
+
+            clean_dcache_range((&raw const AP_ID_L0.0) as usize as u64, 16384);
+            clean_dcache_range((&raw const AP_ID_L1.0) as usize as u64, 16384);
+            clean_dcache_range(
+                (&raw const AP_BOOT_ARGS[idx]) as usize as u64,
+                core::mem::size_of::<ApBootArgs>(),
+            );
+            let args_phys = va_to_pa((&raw const AP_BOOT_ARGS[idx]) as usize as u64);
+            (l0_pa, l1_pa, args_phys)
+        };
+        let _ = (l0_pa, l1_pa);
+        let before = ap_online_count();
+        psci_cpu_on(core_id.0 as u64, real_entry_phys, args_phys)?;
+        for _ in 0..2_000_000u32 {
+            if ap_online_count() > before {
+                return Ok(());
+            }
+            core::hint::spin_loop();
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "none"))]
+    {
+        let _ = core_id;
+        Err(HalError::Unsupported)
+    }
+}
+
+/// Starts a secondary AArch64 core identified by `core_id` (MPIDR Aff0) at `entry_phys`.
 pub fn start_secondary_core(core_id: CpuId, entry_phys: u64) -> Result<(), HalError> {
-    psci_cpu_on(core_id.0 as u64, entry_phys, 0)
+    start_secondary_core_ps::<4096>(core_id, entry_phys)
 }
 
 /// Writes the EL0 Thread-Local Storage base pointer to `TPIDR_EL0`.
@@ -224,7 +371,7 @@ pub fn start_secondary_core(core_id: CpuId, entry_phys: u64) -> Result<(), HalEr
 pub fn set_user_tls(base: u64) {
     #[cfg(target_os = "none")]
     unsafe {
-        asm!("msr tpidr_el0, {}", in(reg) base, options(nomem, nostack));
+        asm!("msr tpidr_el0, {}; isb", in(reg) base, options(nomem, nostack));
     }
     #[cfg(not(target_os = "none"))]
     {

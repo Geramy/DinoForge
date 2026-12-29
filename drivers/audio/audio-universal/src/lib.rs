@@ -17,7 +17,9 @@
 pub mod devices;
 pub mod engine;
 pub mod profiles;
+pub mod zc_audio;
 
 pub use devices::*;
 pub use engine::*;
 pub use profiles::*;
+pub use zc_audio::*;

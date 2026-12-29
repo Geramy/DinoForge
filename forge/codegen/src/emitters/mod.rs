@@ -1,5 +1,6 @@
 pub mod accel;
 pub mod audio_power;
+pub mod boot;
 pub mod display_cam;
 pub mod net_hid_sec;
 pub mod storage;

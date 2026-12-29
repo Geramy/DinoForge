@@ -13,15 +13,15 @@ const SATP_PPN_MASK: u64 = (1u64 << 44) - 1;
 
 const PTE_V: u64 = 1 << 0;
 const PTE_R: u64 = 1 << 1;
-const PTE_W: u64 = 1 << 2;
-const PTE_X: u64 = 1 << 3;
+pub const PTE_W: u64 = 1 << 2;
+pub const PTE_X: u64 = 1 << 3;
 const PTE_G: u64 = 1 << 5;
 const PTE_A: u64 = 1 << 6;
 const PTE_D: u64 = 1 << 7;
 const PTE_LEAF_MASK: u64 = PTE_R | PTE_W | PTE_X;
 
-const PTE_PBMT_NC: u64 = 0b01 << 61;
-const PTE_PBMT_IO: u64 = 0b10 << 61;
+pub const PTE_PBMT_NC: u64 = 0b01 << 61;
+pub const PTE_PBMT_IO: u64 = 0b10 << 61;
 
 /// Logical mapping flags matching `boot/src/main.rs`.
 pub const PTE_WRITABLE: u64 = 1 << 0;
@@ -144,7 +144,6 @@ impl PageTableBuilder {
         Ok(())
     }
 
-    #[cfg(test)]
     pub fn lookup_leaf(&self, va: u64) -> Option<(u64, u64)> {
         let l3 = ((va >> 39) & 0x1ff) as usize;
         let l2 = ((va >> 30) & 0x1ff) as usize;
@@ -177,40 +176,6 @@ impl PageTableBuilder {
             return None;
         }
         Some((Self::pte_to_phys(e0) | (va & 0xfff), e0))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[repr(align(4096))]
-    struct BootPool([u8; 4096 * 16]);
-
-    #[test]
-    fn riscv64_boot_sv48_builder_maps_4k_2m_1g_and_svpbmt() {
-        let mut mem = std::boxed::Box::new(BootPool([0u8; 4096 * 16]));
-        let base = mem.0.as_mut_ptr() as u64;
-        let mut pt = PageTableBuilder::new(FramePool::new(base, 16)).unwrap();
-
-        pt.map_4k(0xffff_ffff_8000_1000, 0x8020_1000, PTE_WRITABLE | PTE_NO_EXECUTE)
-            .unwrap();
-        let (pa4k, pte4k) = pt.lookup_leaf(0xffff_ffff_8000_1234).unwrap();
-        assert_eq!(pa4k, 0x8020_1234);
-        assert_ne!(pte4k & PTE_W, 0);
-        assert_eq!(pte4k & PTE_X, 0);
-
-        pt.map_2m(HHDM_OFFSET + 0x1000_0000, 0x1000_0000, PTE_WRITABLE | PTE_DEVICE | PTE_NO_EXECUTE)
-            .unwrap();
-        let (pa2m, pte2m) = pt.lookup_leaf(HHDM_OFFSET + 0x1005_4321).unwrap();
-        assert_eq!(pa2m, 0x1005_4321);
-        assert_eq!(pte2m & (0b11 << 61), PTE_PBMT_IO);
-
-        pt.map_1g(HHDM_OFFSET + 0x4000_0000, 0x8000_0000, PTE_WRITABLE | PTE_WC | PTE_NO_EXECUTE)
-            .unwrap();
-        let (pa1g, pte1g) = pt.lookup_leaf(HHDM_OFFSET + 0x4012_3456).unwrap();
-        assert_eq!(pa1g, 0x8012_3456);
-        assert_eq!(pte1g & (0b11 << 61), PTE_PBMT_NC);
     }
 }
 

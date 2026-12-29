@@ -1,0 +1,128 @@
+
+/// Tegra210 physical MMIO base addresses for Switch 1 SDMMC slots.
+pub const TEGRA_SDMMC1_MMIO_BASE: u64 = 0x700B_0000;
+pub const TEGRA_SDMMC4_MMIO_BASE: u64 = 0x700B_0600;
+
+/// Standard SDHCI v3 / Tegra210 SDMMC MMIO register offsets.
+pub const SDHCI_DMA_ADDR: u64 = 0x00;
+pub const SDHCI_BLK_SIZE: u64 = 0x04;
+pub const SDHCI_BLK_COUNT: u64 = 0x06;
+pub const SDHCI_ARGUMENT: u64 = 0x08;
+pub const SDHCI_TRANSFER_MODE: u64 = 0x0C;
+pub const SDHCI_COMMAND: u64 = 0x0E;
+pub const SDHCI_RESPONSE0: u64 = 0x10;
+pub const SDHCI_BUFFER_DATA: u64 = 0x20;
+pub const SDHCI_PRESENT_STATE: u64 = 0x24;
+pub const SDHCI_HOST_CTRL: u64 = 0x28;
+pub const SDHCI_PWR_CTRL: u64 = 0x29;
+pub const SDHCI_CLK_CTRL: u64 = 0x2C;
+pub const SDHCI_SW_RESET: u64 = 0x2F;
+pub const SDHCI_INT_STATUS: u64 = 0x30;
+pub const SDHCI_INT_ENABLE: u64 = 0x34;
+pub const SDHCI_CAPABILITIES: u64 = 0x40;
+
+/// SDHCI Transfer Mode register (`0x0C`) bitmasks.
+pub const SDHCI_TRNS_DMA: u16 = 1 << 0;
+pub const SDHCI_TRNS_BLK_CNT_EN: u16 = 1 << 1;
+pub const SDHCI_TRNS_AUTO_CMD12: u16 = 1 << 2;
+pub const SDHCI_TRNS_READ: u16 = 1 << 4;
+pub const SDHCI_TRNS_MULTI: u16 = 1 << 5;
+
+/// SDHCI Command register (`0x0E`) lower-byte flags.
+pub const SDHCI_CMD_RESP_NONE: u16 = 0x00;
+pub const SDHCI_CMD_RESP_48: u16 = 0x02;
+pub const SDHCI_CMD_RESP_48_BUSY: u16 = 0x03;
+pub const SDHCI_CMD_CRC: u16 = 1 << 3;
+pub const SDHCI_CMD_INDEX: u16 = 1 << 4;
+pub const SDHCI_CMD_DATA: u16 = 1 << 5;
+
+/// SDHCI Host Control (`0x28`) & Clock Control (`0x2C`) bitmasks.
+pub const SDHCI_HOST_4BIT: u8 = 1 << 1;
+pub const SDHCI_HOST_HIGH_SPEED: u8 = 1 << 2;
+pub const SDHCI_HOST_8BIT: u8 = 1 << 5;
+
+pub const SDHCI_CLK_INT_EN: u16 = 1 << 0;
+pub const SDHCI_CLK_INT_STABLE: u16 = 1 << 1;
+pub const SDHCI_CLK_CARD_EN: u16 = 1 << 2;
+
+/// SDHCI Present State (`0x24`) & Interrupt Status (`0x30`) bitmasks.
+pub const SDHCI_PRESENT_CMD_INHIBIT: u32 = 1 << 0;
+pub const SDHCI_PRESENT_DAT_INHIBIT: u32 = 1 << 1;
+pub const SDHCI_PRESENT_CARD_INSERTED: u32 = 1 << 16;
+
+pub const SDHCI_INT_CMD_COMPLETE: u32 = 1 << 0;
+pub const SDHCI_INT_XFER_COMPLETE: u32 = 1 << 1;
+pub const SDHCI_INT_DMA_INT: u32 = 1 << 3;
+pub const SDHCI_INT_ERROR: u32 = 1 << 15;
+
+/// Standard SD / eMMC block command opcodes.
+pub const CMD12_STOP_TRANSMISSION: u8 = 12;
+pub const CMD17_READ_SINGLE: u8 = 17;
+pub const CMD18_READ_MULTI: u8 = 18;
+pub const CMD24_WRITE_SINGLE: u8 = 24;
+pub const CMD25_WRITE_MULTI: u8 = 25;
+
+/// Standard SD / eMMC block size (512 bytes).
+pub const SDMMC_SECTOR_SIZE: u32 = 512;
+
+/// Number of 512-byte sectors cached in detached RAM-backed test mode (8 KiB total).
+pub(super) const SDMMC_RAM_CACHE_SLOTS: usize = 16;
+
+/// Encodes an SDHCI `SDHCI_COMMAND (0x0E)` 16-bit register word from opcode + response/data flags.
+#[inline]
+pub const fn sdhci_make_cmd(opcode: u8, flags: u16) -> u16 {
+    (((opcode & 0x3F) as u16) << 8) | (flags & 0xFF)
+}
+
+/// Nintendo Switch 1 Tegra210 SDMMC controller slot selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TegraSdmmcSlot {
+    /// SDMMC1 (`0x700B_0000`) — external microSDXC card slot (4-bit).
+    MicroSd1,
+    /// SDMMC4 (`0x700B_0600`) — onboard eMMC 5.1 flash (8-bit).
+    Emmc4,
+}
+
+impl TegraSdmmcSlot {
+    /// Hardware physical MMIO base address on Tegra X1 (`T210` / `T210B01`).
+    #[inline]
+    pub const fn phys_base(self) -> u64 {
+        match self {
+            Self::MicroSd1 => TEGRA_SDMMC1_MMIO_BASE,
+            Self::Emmc4 => TEGRA_SDMMC4_MMIO_BASE,
+        }
+    }
+
+    /// Active SD/eMMC bus data width in bits.
+    #[inline]
+    pub const fn bus_width_bits(self) -> u8 {
+        match self {
+            Self::MicroSd1 => 4,
+            Self::Emmc4 => 8,
+        }
+    }
+
+    #[inline]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MicroSd1 => "tegra-sdmmc1-microsd",
+            Self::Emmc4 => "tegra-sdmmc4-emmc",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SdmmcRamSlot {
+    pub(super) lba: Option<u64>,
+    pub(super) data: [u8; SDMMC_SECTOR_SIZE as usize],
+}
+
+impl SdmmcRamSlot {
+    pub(super) const fn empty() -> Self {
+        Self {
+            lba: None,
+            data: [0u8; SDMMC_SECTOR_SIZE as usize],
+        }
+    }
+}
+

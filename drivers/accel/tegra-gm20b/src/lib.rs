@@ -10,6 +10,8 @@
 
 pub mod device;
 pub mod regs;
+pub mod zc_gm20b;
 
 pub use device::*;
 pub use regs::*;
+pub use zc_gm20b::*;

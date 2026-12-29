@@ -1,0 +1,217 @@
+use crate::mm::frame::BitmapFrameAllocator;
+use crate::state::SECURITY_ENGINE;
+use core::fmt::Write;
+use drv_pci::rebar::VirtualMmioBridge;
+use drv_sec_tpm2::{TPM2_CRB_PHYS_BASE, Tpm2Device, Tpm2Hw};
+use kernel_dino_fs::DinoFs;
+use kernel_driver_kit::sec_crtp::{ProtectionClass, hash_256};
+use kernel_hal::{Arch, BlockDevice, HalError, PlatformConsole, PlatformDevices, PlatformInfo};
+use runtime_abi::{BootInfo, FirmwareTableKind};
+
+pub(super) fn init_security_engine<A: Arch, P: PlatformDevices>(
+    boot_info: &BootInfo,
+    mmio_bridge: &mut VirtualMmioBridge,
+    pt: &mut A::PageTable,
+    frame_alloc: &mut BitmapFrameAllocator,
+    devices: &mut P,
+) -> Option<[u8; 32]> {
+    let tpm_crb_virt = if matches!(
+        boot_info.firmware_table_kind,
+        FirmwareTableKind::AcpiRsdpV1 | FirmwareTableKind::AcpiRsdpV2
+    ) && unsafe {
+        drv_pci::acpi::find_acpi_table(
+            boot_info.firmware_table_phys,
+            boot_info.hhdm_offset,
+            b"TPM2",
+        )
+    }
+    .is_some()
+    {
+        mmio_bridge
+            .map_aperture(TPM2_CRB_PHYS_BASE, A::PAGE_SIZE, false, pt, frame_alloc)
+            .ok()
+            .map(|va| va.as_u64())
+    } else {
+        None
+    };
+    let mut tpm_hw = Tpm2Hw::probe(tpm_crb_virt);
+    // Derive persistent DeviceD root deterministically from machine ID + hardware fingerprint
+    // so DinoFS volume keys persist across reboots on the same machine.
+    let mach_hash = hash_256(P::Info::MACHINE_ID.as_bytes(), b"dinofs-device-root-v1");
+    let mut boot_entropy = [0u8; 44];
+    boot_entropy[0..12].copy_from_slice(&mach_hash[0..12]);
+    boot_entropy[12..44].copy_from_slice(&boot_info.hw_fingerprint);
+    tpm_hw.seed_entropy(&boot_entropy);
+    let hw_tpm2_present = tpm_hw.is_hw_present();
+    let mut sec = Tpm2Device::new(tpm_hw);
+    let _ = sec.measure_pcr(0, &boot_info.hw_fingerprint);
+    let _ = sec.measure_pcr(1, P::Info::MACHINE_ID.as_bytes());
+    let userd_hash = hash_256(b"services/userd", b"service-measure");
+    let sessiond_hash = hash_256(b"services/sessiond", b"service-measure");
+    let _ = sec.unlock_service_class_s(1, &userd_hash);
+    let _ = sec.unlock_service_class_s(2, &sessiond_hash);
+    let pcr_root = sec.pcr_root();
+    let provisioned_vol_key = sec.key_for(ProtectionClass::DeviceD, 0).map(|dev_key| {
+        let mut vk_seed = [0u8; 64];
+        vk_seed[..32].copy_from_slice(&dev_key);
+        vk_seed[32..64].copy_from_slice(&pcr_root);
+        let vol_key = hash_256(&vk_seed, b"dinofs-volume-master-key-v1");
+        kernel_dino_fs::set_volume_key(vol_key);
+        vol_key
+    });
+    let volume_key_provisioned = provisioned_vol_key.is_some();
+    let caps = sec.capabilities();
+    let mask = sec.unlocked_mask();
+    let psp_info = drv_sec_amd_psp::probe_cpuid_8000_001f();
+    let psp_ready = drv_sec_amd_psp::new_amd_psp_engine(None, 51)
+        .capabilities()
+        .amd_sev_snp;
+    let sep_ready = drv_sec_apple_sep::new_apple_sep_engine(None)
+        .capabilities()
+        .apple_sep_pac;
+    *SECURITY_ENGINE.lock() = Some(sec);
+    let mut con = PlatformConsole(devices);
+    let _ = writeln!(
+        con,
+        "[sec]      CRTP {} hw_crb={} rng_seeded=true vol_key={} measured_boot={} fbe_mask=0x{:x} pcr_root={:02x}{:02x}{:02x}{:02x} (psp_sevsnp={} cpuid_cbit={} apple_sep={})",
+        caps.chip_name,
+        hw_tpm2_present,
+        volume_key_provisioned,
+        caps.measured_boot,
+        mask,
+        pcr_root[0],
+        pcr_root[1],
+        pcr_root[2],
+        pcr_root[3],
+        psp_ready,
+        psp_info.c_bit_pos,
+        sep_ready
+    );
+    provisioned_vol_key
+}
+
+fn unpack_binfs_to_dinofs<B: BlockDevice>(
+    fs: &mut DinoFs,
+    blk: &mut B,
+    pack: &[u8],
+    skip_existing: bool,
+) -> usize {
+    if pack.len() < 4 {
+        return 0;
+    }
+    let count = u32::from_le_bytes([pack[0], pack[1], pack[2], pack[3]]) as usize;
+    let mut off = 4usize;
+    let mut written = 0usize;
+    for _ in 0..count {
+        if off + 1 > pack.len() {
+            break;
+        }
+        let nlen = pack[off] as usize;
+        off += 1;
+        if off + nlen + 4 > pack.len() {
+            break;
+        }
+        let name = core::str::from_utf8(&pack[off..off + nlen]).unwrap_or("");
+        off += nlen;
+        let elen = u32::from_le_bytes([
+            pack[off],
+            pack[off + 1],
+            pack[off + 2],
+            pack[off + 3],
+        ]) as usize;
+        off += 4;
+        if off + elen > pack.len() {
+            break;
+        }
+        let elf = &pack[off..off + elen];
+        off += elen;
+        if !name.is_empty() {
+            if skip_existing && fs.stat_file(name).is_some() {
+                continue;
+            }
+            if fs.write_file(blk, name, elf, 0).is_ok() {
+                written += 1;
+            }
+        }
+    }
+    written
+}
+
+#[inline(never)]
+pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
+    boot_info: &BootInfo,
+    devices: &mut P,
+    provisioned_vol_key: Option<[u8; 32]>,
+) -> Option<DinoFs> {
+    let mut read_buf = [0u8; 64];
+    let mut mounted_fs: Option<DinoFs> = None;
+    let fs_res = if let Some(blk) = devices.boot_block_mut() {
+        let (mut fs, pre_populated) = match DinoFs::mount(blk) {
+            Ok(existing) => (existing, true),
+            Err(_) => (
+                DinoFs::format(blk, P::Info::NUM_CORES as u32)
+                    .ok()
+                    .unwrap(),
+                false,
+            ),
+        };
+        if pre_populated
+            && let Some(vk) = provisioned_vol_key
+            && let Some((probe_name, probe_size)) =
+                ["motd", "machine.id", "bin/ls", "bin/cat", "etc/passwd"]
+                    .into_iter()
+                    .find_map(|p| {
+                        fs.stat_file(p)
+                            .filter(|st| st.0 > 0 && st.0 <= 4 * 1024 * 1024)
+                            .map(|st| (p, st.0 as usize))
+                    })
+        {
+            let mut probe_buf = alloc::vec![0u8; probe_size];
+            if fs.read_file(blk, probe_name, &mut probe_buf).is_err() {
+                kernel_dino_fs::clear_volume_key();
+                if fs.read_file(blk, probe_name, &mut probe_buf).is_err() {
+                    kernel_dino_fs::set_volume_key(vk);
+                }
+            }
+        }
+        if fs.stat_file("machine.id").is_none() {
+            let _ = fs.write_file(blk, "machine.id", P::Info::MACHINE_ID.as_bytes(), 0);
+        }
+        if fs.stat_file("motd").is_none() {
+            let _ = fs.write_file(blk, "motd", b"DinoFS v0 CoW+CRC32C OK!", 1);
+        }
+        // Unpack BINFS.PACK only if non-empty and skip entries already on disk
+        if boot_info.binpack_phys_base != 0 && boot_info.binpack_size > 4 {
+            let pack = unsafe {
+                core::slice::from_raw_parts(
+                    (boot_info.hhdm_offset + boot_info.binpack_phys_base) as *const u8,
+                    boot_info.binpack_size as usize,
+                )
+            };
+            let _ = unpack_binfs_to_dinofs(&mut fs, blk, pack, pre_populated);
+        }
+        let motd_n = fs.read_file(blk, "motd", &mut read_buf).unwrap_or(0);
+        let info = (fs.sb.generation, fs.sb.alloc_groups, motd_n);
+        mounted_fs = Some(fs);
+        Some(Ok::<(u64, u32, usize), HalError>(info))
+    } else {
+        None
+    };
+
+    let mut con = PlatformConsole(devices);
+    match fs_res {
+        Some(Ok((generation, ags, n))) => {
+            let msg = core::str::from_utf8(&read_buf[..n]).unwrap_or("<bin>");
+            let _ = writeln!(
+                con,
+                "[dinofs]   OK gen={} alloc_groups={} crc32c_hw=true motd={:?}",
+                generation, ags, msg
+            );
+        }
+        Some(Err(e)) => {
+            let _ = writeln!(con, "[dinofs]   FAIL: {:?}", e);
+        }
+        None => {}
+    }
+    mounted_fs
+}

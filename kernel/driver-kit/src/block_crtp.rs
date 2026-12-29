@@ -8,6 +8,26 @@ pub trait BlockHw: DriverMeta {
     fn hw_sector_count(&self) -> u64;
     fn hw_read_sector(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), HalError>;
     fn hw_write_sector(&mut self, lba: u64, buf: &[u8]) -> Result<(), HalError>;
+    fn hw_read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), HalError> {
+        let ssz = self.hw_sector_size() as usize;
+        if ssz == 0 || !buf.len().is_multiple_of(ssz) {
+            return Err(HalError::InvalidAlignment);
+        }
+        for (idx, chunk) in buf.chunks_exact_mut(ssz).enumerate() {
+            self.hw_read_sector(lba + idx as u64, chunk)?;
+        }
+        Ok(())
+    }
+    fn hw_write_sectors(&mut self, lba: u64, buf: &[u8]) -> Result<(), HalError> {
+        let ssz = self.hw_sector_size() as usize;
+        if ssz == 0 || !buf.len().is_multiple_of(ssz) {
+            return Err(HalError::InvalidAlignment);
+        }
+        for (idx, chunk) in buf.chunks_exact(ssz).enumerate() {
+            self.hw_write_sector(lba + idx as u64, chunk)?;
+        }
+        Ok(())
+    }
     fn hw_flush(&mut self) -> Result<(), HalError> {
         Ok(())
     }
@@ -52,6 +72,44 @@ pub trait BlockHw: DriverMeta {
             .unwrap_or_else(|| VirtAddr::new(buf.as_ptr() as u64));
         D::clean_for_device(target, ssz);
         self.hw_write_sector(lba, buf)
+    }
+
+    /// Multi-sector read with `DmaCoherency` maintenance.
+    fn hw_read_sectors_with_dma<D: DmaCoherency>(
+        &mut self,
+        lba: u64,
+        buf: &mut [u8],
+    ) -> Result<(), HalError> {
+        let ssz = self.hw_sector_size() as usize;
+        if ssz == 0 || !buf.len().is_multiple_of(ssz) {
+            return Err(HalError::InvalidAlignment);
+        }
+        if buf.len() == ssz {
+            return self.hw_read_sector_with_dma::<D>(lba, buf);
+        }
+        for (idx, chunk) in buf.chunks_exact_mut(ssz).enumerate() {
+            self.hw_read_sector_with_dma::<D>(lba + idx as u64, chunk)?;
+        }
+        Ok(())
+    }
+
+    /// Multi-sector write with `DmaCoherency` maintenance.
+    fn hw_write_sectors_with_dma<D: DmaCoherency>(
+        &mut self,
+        lba: u64,
+        buf: &[u8],
+    ) -> Result<(), HalError> {
+        let ssz = self.hw_sector_size() as usize;
+        if ssz == 0 || !buf.len().is_multiple_of(ssz) {
+            return Err(HalError::InvalidAlignment);
+        }
+        if buf.len() == ssz {
+            return self.hw_write_sector_with_dma::<D>(lba, buf);
+        }
+        for (idx, chunk) in buf.chunks_exact(ssz).enumerate() {
+            self.hw_write_sector_with_dma::<D>(lba + idx as u64, chunk)?;
+        }
+        Ok(())
     }
 }
 
@@ -117,6 +175,40 @@ impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
         }
         self.hw.hw_write_sector_with_dma::<D>(lba, buf)?;
         self.writes = self.writes.saturating_add(1);
+        Ok(())
+    }
+
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), HalError> {
+        let ssz = self.hw.hw_sector_size() as usize;
+        if ssz == 0 || !buf.len().is_multiple_of(ssz) {
+            return Err(HalError::InvalidAlignment);
+        }
+        let sectors = (buf.len() / ssz) as u64;
+        if sectors == 0 {
+            return Ok(());
+        }
+        if lba.saturating_add(sectors) > self.hw.hw_sector_count() {
+            return Err(HalError::InvalidAlignment);
+        }
+        self.hw.hw_read_sectors_with_dma::<D>(lba, buf)?;
+        self.reads = self.reads.saturating_add(sectors);
+        Ok(())
+    }
+
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> Result<(), HalError> {
+        let ssz = self.hw.hw_sector_size() as usize;
+        if ssz == 0 || !buf.len().is_multiple_of(ssz) {
+            return Err(HalError::InvalidAlignment);
+        }
+        let sectors = (buf.len() / ssz) as u64;
+        if sectors == 0 {
+            return Ok(());
+        }
+        if lba.saturating_add(sectors) > self.hw.hw_sector_count() {
+            return Err(HalError::InvalidAlignment);
+        }
+        self.hw.hw_write_sectors_with_dma::<D>(lba, buf)?;
+        self.writes = self.writes.saturating_add(sectors);
         Ok(())
     }
 

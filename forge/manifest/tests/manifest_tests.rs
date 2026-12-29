@@ -79,6 +79,50 @@ fn parses_reference_profiles() {
             .iter()
             .any(|t| t.name == "gpu0" && t.isa == "gm20b")
     );
+    assert_eq!(sw1.boot.car_base, Some(0x6000_6000));
+    assert_eq!(sw1.boot.pmc_base, Some(0x7000_E400));
+    assert_eq!(sw1.boot.mc_base, Some(0x7001_9000));
+    assert_eq!(sw1.boot.emc_base, Some(0x7001_B000));
+    assert_eq!(sw1.boot.dc_base, Some(0x5420_0000));
+    assert_eq!(sw1.boot.dsi_base, Some(0x5430_0000));
+    assert_eq!(sw1.boot.memory_training.mode, "tegra210_emc");
+    assert_eq!(sw1.boot.ram_profiles.len(), 6);
+    assert!(
+        sw1.boot
+            .ram_profiles
+            .iter()
+            .any(|p| p.soc_rev == "T210" && p.vendor == "Samsung" && p.dram_type == "LPDDR4" && p.size_mib == 4096)
+    );
+    assert!(
+        sw1.boot
+            .ram_profiles
+            .iter()
+            .any(|p| p.soc_rev == "T210B01" && p.vendor == "Micron" && p.dram_type == "LPDDR4X" && p.size_mib == 4096)
+    );
+    assert_eq!(sw1.boot.display.width, 1280);
+    assert_eq!(sw1.boot.display.height, 720);
+    assert_eq!(sw1.boot.display.bpp, 32);
+    assert_eq!(sw1.boot.pmic.model, "max77620");
+    assert_eq!(sw1.boot.pmic.addr, Some(0x3C));
+    assert_eq!(sw1.boot.storage.sdmmc_base, Some(0x700B_0000));
+    assert_eq!(sw1.boot.storage.bus_width, 4);
+
+    // Non-Switch profiles must keep backwards-compatible empty/auto boot config defaults.
+    for other in [
+        "qemu-x86_64.toml",
+        "qemu-aarch64.toml",
+        "apple-m5-max.toml",
+        "amd-strix-halo-395.toml",
+        "samsung-s25-ultra-sm-s938w.toml",
+        "moto-edge70-fusion.toml",
+    ] {
+        let om = MachineManifest::load(&profiles_dir.join(other)).unwrap();
+        assert_eq!(om.boot.memory_training.mode, "auto");
+        assert!(
+            om.boot.ram_profiles.is_empty(),
+            "{other} must have empty ram_profiles"
+        );
+    }
 }
 
 #[test]

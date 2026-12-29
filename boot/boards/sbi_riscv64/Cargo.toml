@@ -1,0 +1,22 @@
+[package]
+name = "boot-board-sbi-riscv64"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "RISC-V 64-bit OpenSBI / Sv48 board leaf for DinoForgeOS DinoBoot"
+
+[workspace]
+
+[dependencies]
+boot-stage-core = { path = "../../stage-core" }
+kernel-hal = { path = "../../../kernel/hal" }
+runtime-abi = { path = "../../../runtime/abi" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

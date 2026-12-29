@@ -1,5 +1,25 @@
 pub mod frame;
+mod frame_trace;
 pub mod heap;
+pub mod reclaim;
+pub mod swap_dma;
+pub mod zram;
+
+pub use reclaim::{
+    LiveReclaimStats, MemoryPressureLevel, PlannedReclaimStep, PowerClass, PowerMode,
+    ReclaimActionKind, ReclaimCandidate, ReclaimPassStats, ReclaimPolicyConfig,
+    ReclaimPolicyDecision, ReclaimProcessEntry, StorageMediaKind, execute_reclaim_pass,
+    live_reclaim_stats, plan_reclaim_order, reset_live_reclaim_for_test, set_live_reclaim_policy,
+    test_tamper_live_swap_slab,
+};
+pub use swap_dma::{
+    EphemeralSwapKey, SwapBatchBuilder, SwapBlockTransport, SwapDmaEngine, SwapDmaError,
+    SwapDmaStats, SwapEntropyQuality, SwapEntropySource, ZcBlkRuntimeSwapTransport,
+    ZcChannelSwapTransport, ZcLiveRuntimePump, ZcRuntimePump,
+};
+pub use zram::{
+    HalArchZramSimd, LockedZram, PortableZramSimd, ZPool, ZramSimdBackend, ZramSwapCache,
+};
 
 use frame::BitmapFrameAllocator;
 use kernel_hal::{Arch, FrameAllocator, HalError, PageFlags, PageSize, PageTable, PhysAddr, VirtAddr};

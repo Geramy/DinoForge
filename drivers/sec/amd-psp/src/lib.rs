@@ -21,5 +21,6 @@ pub use mailbox::{
     PspGetRandomPayload, PspPcrExtendPayload, PspSnpReportPayload,
 };
 pub use sev_snp::{
-    RmpEntry, SevSnpAttestationReport, SevSnpInfo, SnpAttestationReport, probe_cpuid_8000_001f,
+    RmpEntry, SevSnpAttestationReport, SevSnpCpuidProbe, SevSnpInfo, SnpAttestationReport,
+    probe_cpuid_8000_001f, probe_cpuid_8000_001f_with, register_sev_snp_cpuid_provider,
 };

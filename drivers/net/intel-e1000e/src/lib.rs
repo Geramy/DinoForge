@@ -7,6 +7,7 @@
 
 pub mod device;
 pub mod regs;
+pub mod zc_e1000e;
 
 use kernel_driver_kit::eth_ring_crtp::EthernetRingEngine;
 use kernel_driver_kit::pci_crtp::{PciBindCtx, PciDriverHw};
@@ -14,6 +15,7 @@ use kernel_hal::{DmaCoherency, FrameAllocator, HalError, PageTable};
 
 pub use device::{IntelE1000eDevice, IntelE1000eHw};
 pub use regs::{E1000RxDesc, E1000TxDesc};
+pub use zc_e1000e::*;
 
 /// Binds an Intel e1000e PCIe NIC and initializes its `EthernetRingEngine`.
 pub fn bind_engine<D: DmaCoherency, PT: PageTable, FA: FrameAllocator>(

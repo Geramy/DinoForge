@@ -104,8 +104,11 @@ pub trait VmLayout {
 }
 
 pub trait FrameAllocator {
+    #[track_caller]
     fn alloc_frame(&mut self) -> Option<PhysAddr>;
+    #[track_caller]
     fn alloc_contiguous(&mut self, count: usize) -> Option<PhysAddr>;
+    #[track_caller]
     fn dealloc_frame(&mut self, frame: PhysAddr);
 }
 
@@ -123,6 +126,10 @@ pub trait PageTable {
 
     fn unmap(&mut self, va: VirtAddr) -> Result<PhysAddr, HalError>;
     fn translate(&self, va: VirtAddr) -> Option<PhysAddr>;
+    /// Physical address of this page-table root (`CR3` / `TTBR0_EL1` / `satp` PPN<<12).
+    fn root_phys(&self) -> PhysAddr {
+        PhysAddr::new(0)
+    }
     fn clone_kernel_half(&self, alloc: &mut impl FrameAllocator) -> Result<Self, HalError>
     where
         Self: Sized;
@@ -137,6 +144,16 @@ pub trait PageTable {
     }
     fn flush_page_local(va: VirtAddr);
     fn flush_all_local();
+    /// Updates protection flags on an already-mapped virtual page (`VmoProtect` / W^X toggling).
+    fn protect_page(
+        &mut self,
+        va: VirtAddr,
+        flags: PageFlags,
+        alloc: &mut impl FrameAllocator,
+    ) -> Result<(), HalError> {
+        let pa = self.unmap(va)?;
+        self.map(va, pa, flags, PageSize::Base, alloc)
+    }
 }
 
 /// Compile-time zero-cost DMA coherency ops. Compiles to zero instructions when `COHERENT == true`.

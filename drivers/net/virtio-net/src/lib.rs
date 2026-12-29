@@ -5,6 +5,7 @@
 
 pub mod device;
 pub mod header;
+pub mod zc_virtio_net;
 
 use kernel_driver_kit::net_crtp::NetEngine;
 use kernel_driver_kit::pci_crtp::{PciBindCtx, PciDriverHw};
@@ -13,6 +14,7 @@ use kernel_net::vpp::PacketSlot;
 
 pub use device::{VirtioNetDevice, VirtioNetHw};
 pub use header::VirtioNetHdrV1;
+pub use zc_virtio_net::*;
 
 /// Direct VPP RX burst helper operating on a `VirtioNetDevice<D>`.
 pub fn rx_burst<D: DmaCoherency>(dev: &mut VirtioNetDevice<D>, slots: &mut [PacketSlot]) -> usize {

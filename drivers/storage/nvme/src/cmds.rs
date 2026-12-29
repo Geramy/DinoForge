@@ -9,11 +9,46 @@ pub const NVME_MAX_TRANSFER_BYTES: usize = 4096;
 // NVMe Controller Register offsets
 pub const NVME_REG_CAP: u64 = 0x00;
 pub const NVME_REG_VS: u64 = 0x08;
+pub const NVME_REG_INTMS: u64 = 0x0C;
+pub const NVME_REG_INTMC: u64 = 0x10;
 pub const NVME_REG_CC: u64 = 0x14;
 pub const NVME_REG_CSTS: u64 = 0x1C;
 pub const NVME_REG_AQA: u64 = 0x24;
 pub const NVME_REG_ASQ: u64 = 0x28;
 pub const NVME_REG_ACQ: u64 = 0x30;
+
+// NVMe CDW0 PSDT (PRP or SGL for Data Transfer) bits [15:14]
+pub const NVME_PSDT_PRP: u32 = 0 << 14;
+pub const NVME_PSDT_SGL_CONTIG: u32 = 1 << 14;
+
+/// NVMe 1.4/2.0 Scatter Gather List (SGL) 16-byte descriptor.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NvmeSglDesc {
+    pub addr: u64,
+    pub length: u32,
+    pub rsvd: [u8; 3],
+    pub sgl_id: u8,
+}
+
+const _: () = assert!(core::mem::size_of::<NvmeSglDesc>() == 16);
+
+impl NvmeSglDesc {
+    /// SGL Data Block Descriptor (`type = 0x0`, `subtype = 0x0`).
+    pub const fn data_block(addr: u64, length: u32) -> Self {
+        Self {
+            addr,
+            length,
+            rsvd: [0; 3],
+            sgl_id: 0x00,
+        }
+    }
+
+    #[inline]
+    pub const fn descriptor_type(&self) -> u8 {
+        self.sgl_id >> 4
+    }
+}
 
 // CSTS register bits
 pub const NVME_CSTS_RDY: u32 = 1 << 0;
@@ -155,6 +190,30 @@ impl NvmeCmd {
         cmd.cdw12 = sector_count.saturating_sub(1) as u32; // 0-based NLB
         cmd
     }
+
+    /// Encodes an NVM Read/Write command using a 16-byte SGL1 descriptor (`PSDT = 01b`).
+    pub const fn nvm_rw_sgl(
+        opcode: u8,
+        nsid: u32,
+        lba: u64,
+        sector_count: u16,
+        sgl: NvmeSglDesc,
+    ) -> Self {
+        let mut cmd = Self::with_opcode(opcode);
+        cmd.cdw0 |= NVME_PSDT_SGL_CONTIG;
+        cmd.nsid = nsid;
+        cmd.prp1 = sgl.addr;
+        cmd.prp2 = (sgl.length as u64) | ((sgl.sgl_id as u64) << 56);
+        cmd.cdw10 = lba as u32;
+        cmd.cdw11 = (lba >> 32) as u32;
+        cmd.cdw12 = sector_count.saturating_sub(1) as u32;
+        cmd
+    }
+
+    #[inline]
+    pub const fn psdt(&self) -> u8 {
+        ((self.cdw0 >> 14) & 0x3) as u8
+    }
 }
 
 #[repr(C)]
@@ -208,4 +267,43 @@ pub const fn encode_prp_pair(buf_phys: u64, byte_len: usize) -> Result<(u64, u64
     } else {
         Err(HalError::InvalidAlignment)
     }
+}
+
+/// Page-aligned 4 KiB NVMe Physical Region Page (PRP) list storing up to 512 64-bit page addresses.
+#[repr(C, align(4096))]
+#[derive(Clone, Copy, Debug)]
+pub struct NvmePrpList {
+    pub entries: [u64; 512],
+}
+
+const _: () = assert!(core::mem::size_of::<NvmePrpList>() == NVME_PAGE_SIZE);
+
+impl NvmePrpList {
+    pub const fn zeroed() -> Self {
+        Self { entries: [0; 512] }
+    }
+}
+
+/// Encodes `(PRP1, PRP2)` for a 64 KiB (`16 × 4 KiB`) page-aligned NVMe DMA transfer using a
+/// 4 KiB-aligned [`NvmePrpList`] at physical address `prp_list_phys`.
+pub fn encode_prp_64k(
+    page_pas: &[u64; 16],
+    prp_list_phys: u64,
+    prp_list: &mut NvmePrpList,
+) -> Result<(u64, u64), HalError> {
+    let page_mask = (NVME_PAGE_SIZE as u64) - 1;
+    if prp_list_phys == 0 || (prp_list_phys & page_mask) != 0 {
+        return Err(HalError::InvalidAlignment);
+    }
+    for &pa in page_pas {
+        if pa == 0 || (pa & page_mask) != 0 {
+            return Err(HalError::InvalidAlignment);
+        }
+    }
+    for (dst, &pa) in prp_list.entries[..15].iter_mut().zip(page_pas[1..].iter()) {
+        unsafe { core::ptr::write_volatile(dst, pa) };
+    }
+    unsafe { core::ptr::write_volatile(&mut prp_list.entries[15], 0) };
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    Ok((page_pas[0], prp_list_phys))
 }

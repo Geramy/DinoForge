@@ -1,3 +1,4 @@
+pub use crate::boot::BootSection;
 use crate::drivers::DriversSection;
 use serde::{Deserialize, Serialize};
 
@@ -171,14 +172,6 @@ fn default_true() -> bool {
 pub struct MemorySection {
     pub numa_nodes: usize,
     pub dma_coherent: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BootSection {
-    pub protocol: String,
-    pub firmware_table: String,
-    #[serde(default)]
-    pub console: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,299 @@
+name: Release DinoForge Kernel & Drivers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-package:
+    name: Build Bootloaders, Kernel Core & Drivers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust nightly toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: rust-src, llvm-tools-preview
+          targets: x86_64-unknown-uefi, aarch64-unknown-uefi
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test host workspace and core crates (-D warnings)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          set -euo pipefail
+          cargo test
+          cargo test --manifest-path kernel/core/Cargo.toml
+          cargo test --manifest-path runtime/abi/Cargo.toml
+
+      - name: Build UEFI boot stubs (x86_64 + aarch64)
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path boot/Cargo.toml --target x86_64-unknown-uefi --release
+          cargo build --manifest-path boot/Cargo.toml --target aarch64-unknown-uefi --release
+
+      - name: Package Tier-0 kernel/boot & Tier-1 driver/sysconfig release assets
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-dist
+          cp boot/target/x86_64-unknown-uefi/release/dinoforge-boot.efi "release-dist/dinoforge-boot-x86_64-${RELEASE_TAG}.efi"
+          cp boot/target/aarch64-unknown-uefi/release/dinoforge-boot.efi "release-dist/dinoforge-boot-aarch64-${RELEASE_TAG}.efi"
+          tar --exclude='target' -czf "release-dist/dinoforge-kernel-core-${RELEASE_TAG}.tar.gz" kernel runtime Cargo.toml rust-toolchain.toml
+          tar --exclude='target' -czf "release-dist/dinoforge-drivers-bundle-${RELEASE_TAG}.tar.gz" drivers forge/profiles forge/manifest forge/probe forge/codegen
+          ls -lh release-dist
+
+      - name: Upload packaged artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dinoforge-dist
+          path: release-dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Sign & Publish DinoForge Release
+    needs: [build-and-package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dinoforge-dist
+          path: all-assets
+
+      - name: Bundle public 5-tier PKI certificates (no private keys)
+        run: |
+          set -euo pipefail
+          for crt in \
+            config/certs/dinoforge-root-ca.crt \
+            config/certs/dinoforge-tier0-kernel-ca.crt \
+            config/certs/dinoforge-tier1-driver-ca.crt \
+            config/certs/dinoforge-tier2-system-ca.crt \
+            config/certs/dinoforge-tier3-pkg-ca.crt \
+            config/certs/dinoforge-tier4-tls-ca.crt
+          do
+            if [ ! -f "$crt" ]; then
+              echo "::error::Missing public PKI cert $crt"
+              exit 1
+            fi
+            if grep -q "PRIVATE KEY" "$crt"; then
+              echo "::error::Refusing private key material in $crt"
+              exit 1
+            fi
+            cp "$crt" "all-assets/$(basename "$crt")"
+          done
+          if find all-assets -type f \( -name '*.key' -o -name '*.p12' -o -name '*.pfx' \) | grep -q .; then
+            echo "::error::Private key file detected in release assets!"
+            exit 1
+          fi
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd all-assets
+          rm -f SHA256SUMS.txt *.sig
+          sha256sum * | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Sign release assets via Remote SSH Signing Oracle (ECDSA-SHA384)
+        env:
+          SIGNER_SSH_KEY: ${{ secrets.DINOFORGE_CI_SIGNER_SSH_KEY }}
+          SIGNER_HOST: ${{ secrets.DINOFORGE_SIGNER_HOST }}
+          SIGNER_KNOWN_HOSTS: ${{ secrets.DINOFORGE_SIGNER_KNOWN_HOSTS }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          REPO_NAME: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          IS_RELEASE_TRIGGER: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNER_SSH_KEY:-}" ] || [ -z "${SIGNER_HOST:-}" ] || [ -z "${SIGNER_KNOWN_HOSTS:-}" ]; then
+            if [ "${IS_RELEASE_TRIGGER}" = "true" ]; then
+              echo "::error::Fail-closed signing required on release tag / workflow_dispatch: DINOFORGE_CI_SIGNER_SSH_KEY, DINOFORGE_SIGNER_HOST, and DINOFORGE_SIGNER_KNOWN_HOSTS must all be configured."
+              exit 1
+            fi
+            echo "[pki] Skipping remote signing (DINOFORGE_CI_SIGNER_SSH_KEY / DINOFORGE_SIGNER_HOST / DINOFORGE_SIGNER_KNOWN_HOSTS not configured)."
+            exit 0
+          fi
+
+          umask 077
+          TMP_SSH="$(mktemp -d "${RUNNER_TEMP:-/tmp}/df-ci-ssh.XXXXXX")"
+          trap 'rm -rf "$TMP_SSH"' EXIT
+          SSH_KEY="${TMP_SSH}/id_ci_signer"
+          KNOWN_HOSTS="${TMP_SSH}/known_hosts"
+          printf '%s\n' "$SIGNER_SSH_KEY" > "$SSH_KEY"
+          printf '%s\n' "$SIGNER_KNOWN_HOSTS" > "$KNOWN_HOSTS"
+          chmod 0600 "$SSH_KEY" "$KNOWN_HOSTS"
+
+          sign_tier() {
+            local tier="$1"
+            shift
+            local assets=("$@")
+            if [ "${#assets[@]}" -eq 0 ]; then
+              echo "[pki] No Tier-${tier} assets to sign."
+              return 0
+            fi
+
+            local req_json="${TMP_SSH}/req_t${tier}.json"
+            local resp_json="${TMP_SSH}/resp_t${tier}.json"
+
+            python3 - "$tier" "$RELEASE_TAG" "$REPO_NAME" "$RUN_ID" "$req_json" "${assets[@]}" <<'PY'
+          import hashlib, json, os, sys
+          tier = int(sys.argv[1])
+          tag, repo, run_id, out_path = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+          paths = sys.argv[6:]
+          digests = []
+          for p in paths:
+              h = hashlib.sha384()
+              with open(p, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              digests.append({"file": os.path.basename(p), "sha384": h.hexdigest()})
+          payload = {
+              "tag": tag,
+              "repo": repo,
+              "run_id": run_id,
+              "tier": tier,
+              "digests": digests,
+          }
+          with open(out_path, "w", encoding="utf-8") as out:
+              json.dump(payload, out)
+          PY
+
+            ssh -i "$SSH_KEY" \
+              -o BatchMode=yes \
+              -o UserKnownHostsFile="$KNOWN_HOSTS" \
+              -o StrictHostKeyChecking=yes \
+              -o IdentitiesOnly=yes \
+              "dinoci@${SIGNER_HOST}" < "$req_json" > "$resp_json"
+
+            python3 - "$tier" "$resp_json" "${assets[@]}" <<'PY'
+          import base64, json, os, sys
+          expected_tier = int(sys.argv[1])
+          resp_path = sys.argv[2]
+          paths = sys.argv[3:]
+          with open(resp_path, "r", encoding="utf-8") as f:
+              resp = json.load(f)
+          if resp.get("tier") != expected_tier:
+              raise SystemExit(f"oracle returned tier {resp.get('tier')} (expected {expected_tier})")
+          by_file = {item["file"]: item["signature_b64"] for item in resp.get("signatures", [])}
+          for p in paths:
+              bname = os.path.basename(p)
+              if bname not in by_file:
+                  raise SystemExit(f"oracle response missing signature for {bname}")
+              sig_bytes = base64.b64decode(by_file[bname], validate=True)
+              with open(f"{p}.sig", "wb") as sf:
+                  sf.write(sig_bytes)
+          print(f"[pki] Oracle signed Tier-{expected_tier}: {len(paths)} asset(s) (merkle_log_index={resp.get('merkle_log_index')}, oid={resp.get('policy_oid')})")
+          PY
+          }
+
+          shopt -s nullglob
+          tier0_assets=(
+            all-assets/dinoforge-boot-*.efi
+            all-assets/dinoforge-kernel-core-*.tar.gz
+            all-assets/SHA256SUMS.txt
+          )
+          tier1_assets=(
+            all-assets/dinoforge-drivers-bundle-*.tar.gz
+          )
+
+          sign_tier 0 "${tier0_assets[@]}"
+          sign_tier 1 "${tier1_assets[@]}"
+
+      - name: Verify PKI chain, Tier OIDs, and every release signature before upload
+        env:
+          IS_RELEASE_TRIGGER: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          TMP_PUB="$(mktemp -d "${RUNNER_TEMP:-/tmp}/df-pki-pub.XXXXXX")"
+          trap 'rm -rf "$TMP_PUB"' EXIT
+
+          verify_tier_cert() {
+            local tier="$1"
+            local cert="$2"
+            local expected_oid="1.3.6.1.4.1.61337.1.${tier}"
+            openssl verify -CAfile config/certs/dinoforge-root-ca.crt "$cert"
+            if ! openssl x509 -in "$cert" -noout -text | grep -qF "$expected_oid"; then
+              echo "::error::Certificate $cert missing expected Tier-${tier} OID $expected_oid"
+              exit 1
+            fi
+            openssl x509 -in "$cert" -pubkey -noout > "${TMP_PUB}/tier${tier}.pub"
+          }
+
+          verify_tier_cert 0 config/certs/dinoforge-tier0-kernel-ca.crt
+          verify_tier_cert 1 config/certs/dinoforge-tier1-driver-ca.crt
+
+          if grep -rn "PRIVATE KEY" all-assets/ >/dev/null 2>&1; then
+            echo "::error::PRIVATE KEY material detected in all-assets!"
+            exit 1
+          fi
+
+          shopt -s nullglob
+          for asset in all-assets/*; do
+            case "$(basename "$asset")" in
+              *.crt|*.sig)
+                continue
+                ;;
+            esac
+            if [ "${IS_RELEASE_TRIGGER}" = "true" ] && [ ! -f "${asset}.sig" ]; then
+              echo "::error::Release asset missing required ECDSA-SHA384 .sig: $asset"
+              exit 1
+            fi
+          done
+
+          verified_count=0
+          for sig in all-assets/*.sig; do
+            asset="${sig%.sig}"
+            if [ ! -f "$asset" ]; then
+              echo "::error::Orphan signature without asset: $sig"
+              exit 1
+            fi
+            case "$(basename "$asset")" in
+              dinoforge-drivers-bundle-*.tar.gz)
+                pub="${TMP_PUB}/tier1.pub"
+                ;;
+              *)
+                pub="${TMP_PUB}/tier0.pub"
+                ;;
+            esac
+            openssl dgst -sha384 -verify "$pub" -signature "$sig" "$asset"
+            verified_count=$((verified_count + 1))
+          done
+          if [ "${IS_RELEASE_TRIGGER}" = "true" ] && [ "$verified_count" -eq 0 ]; then
+            echo "::error::Zero release signatures verified on tagged/dispatched release!"
+            exit 1
+          fi
+          echo "[pki] Verified PKI chain + ${verified_count} ECDSA-SHA384 release signature(s)."
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" all-assets/* --clobber
+          else
+            gh release create "${RELEASE_TAG}" all-assets/* \
+              --title "DinoForge ${RELEASE_TAG}" \
+              --generate-notes
+          fi

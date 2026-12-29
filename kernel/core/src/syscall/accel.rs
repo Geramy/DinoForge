@@ -65,10 +65,17 @@ pub(crate) fn handle_accel_map_vmo(a0: u64, a1: u64) -> isize {
         },
         None => return Errno::BadCap as isize,
     };
+    let Some(base_pa) = st
+        .vmo_store
+        .get(&phys_base)
+        .and_then(|b| b.contiguous_phys.or_else(|| b.pages.first().copied().flatten()))
+    else {
+        return Errno::NoEnt as isize;
+    };
     let res = if let Some(ref mut gpu) = st.amd_gpu_hw {
-        gpu.map_vmo(PhysAddr::new(phys_base), size_bytes as usize, a1 != 0)
+        gpu.map_vmo(base_pa, size_bytes as usize, a1 != 0)
     } else if let Some(ref mut accel) = st.accel {
-        accel.map_vmo(PhysAddr::new(phys_base), size_bytes as usize, a1 != 0)
+        accel.map_vmo(base_pa, size_bytes as usize, a1 != 0)
     } else {
         return Errno::NoEnt as isize;
     };
@@ -118,7 +125,7 @@ pub(crate) fn handle_dma_file_to_gpu<A: Arch, P: PlatformDevices>(
     if dev_ptr == 0 || alloc_ptr == 0 {
         return Errno::NoEnt as isize;
     }
-    let (size_bytes, crc) = match st.dinofs.as_ref().and_then(|fs| fs.stat_file(name)) {
+    let (size_bytes, crc) = match crate::syscall::fs::fs_stat_file(name) {
         Some((sz, c, _)) => (sz as usize, c),
         None => return Errno::NoEnt as isize,
     };
@@ -148,11 +155,7 @@ pub(crate) fn handle_dma_file_to_gpu<A: Arch, P: PlatformDevices>(
     let read_ok = if size_bytes == 0 {
         true
     } else {
-        let devs = unsafe { &mut *(dev_ptr as *mut P) };
-        match (st.dinofs.as_ref(), devs.boot_block_mut()) {
-            (Some(fs), Some(blk)) => fs.read_file(blk, name, dst_slice).is_ok(),
-            _ => false,
-        }
+        crate::syscall::fs::fs_read_file::<P>(dev_ptr, name, dst_slice).is_ok()
     };
     if !read_ok {
         let alloc = unsafe { &mut *(alloc_ptr as *mut BitmapFrameAllocator) };

@@ -28,17 +28,29 @@ jobs:
       - name: Run Forge workspace tests (manifest, probe, codegen)
         run: cargo test
 
-      - name: Enforce AGENTS.md thin lib.rs rule (<= 100 lines)
+      - name: Enforce AGENTS.md thin lib.rs (<= 80L), no inline #[cfg(test)], zero target_arch/dyn leaks
         run: |
           set -euo pipefail
           failed=0
           while IFS= read -r f; do
             lines=$(wc -l < "$f")
-            if [ "$lines" -gt 100 ]; then
-              echo "::error file=$f::lib.rs exceeds 100-line thin facade limit ($lines lines)"
+            if [ "$lines" -gt 80 ]; then
+              echo "::error file=$f::lib.rs exceeds 80-line thin facade limit ($lines lines)"
               failed=1
             fi
           done < <(find . -name "lib.rs" -not -path '*/target/*')
+          if grep -rn '^[[:space:]]*#\[cfg(test)\]' kernel/ drivers/ runtime/ forge/ boot/src/ --include='*.rs' | grep '/src/'; then
+            echo "::error::Inline #[cfg(test)] found inside src/ (move unit tests to tests/)"
+            failed=1
+          fi
+          if grep -rn 'target_arch' kernel/core/src/ kernel/net/src/ kernel/fs/ kernel/driver-kit/src/ kernel/crypto-pki/src/ drivers/ runtime/loom-gfx/src/ --include='*.rs' | grep -v '^[[:space:]]*//'; then
+            echo "::error::target_arch leaked into arch-neutral crate src/"
+            failed=1
+          fi
+          if grep -rnE '(^|[^a-zA-Z0-9_])dyn[[:space:]]+' kernel/ drivers/ runtime/loom-gfx/ --include='*.rs' | grep '/src/' | grep -v '^[[:space:]]*//'; then
+            echo "::error::Forbidden dyn dispatch found on kernel/driver/loom-gfx src/ path"
+            failed=1
+          fi
           exit "$failed"
 
   kernel-and-drivers:
@@ -54,13 +66,22 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Test core kernel, HAL, DinoFS, ABI, Loom-GFX, and Driver-Kit
+      - name: Test core kernel, boot, crypto-pki, net, HAL, DinoFS, ABI, Loom-GFX, and Driver-Kit
         run: |
           set -euo pipefail
           for manifest in \
+            boot/Cargo.toml \
+            boot/stage-core/Cargo.toml \
+            boot/boards/tegra210_switch1/Cargo.toml \
+            boot/boards/android_abl_arm64/Cargo.toml \
+            boot/boards/apple_m1n1/Cargo.toml \
+            boot/boards/sbi_riscv64/Cargo.toml \
+            kernel/core/Cargo.toml \
+            kernel/crypto-pki/Cargo.toml \
             kernel/driver-kit/Cargo.toml \
             kernel/hal/Cargo.toml \
             kernel/fs/dino-fs/Cargo.toml \
+            kernel/net/Cargo.toml \
             runtime/abi/Cargo.toml \
             runtime/loom-gfx/Cargo.toml
           do
@@ -83,6 +104,7 @@ jobs:
             drivers/power/power-universal/Cargo.toml \
             drivers/power/qcom-pmic/Cargo.toml \
             drivers/display/display-universal/Cargo.toml \
+            drivers/display/uefi-gop/Cargo.toml \
             drivers/display/virtio-gpu/Cargo.toml \
             drivers/camera/camera-universal/Cargo.toml \
             drivers/camera/qcom-camss/Cargo.toml \
@@ -98,6 +120,8 @@ jobs:
             drivers/net/virtio-net/Cargo.toml \
             drivers/net/qcom-modem/Cargo.toml \
             drivers/net/nearby-radio/Cargo.toml \
+            drivers/input/pl011-uart/Cargo.toml \
+            drivers/input/serial-uart/Cargo.toml \
             drivers/input/touch-hid/Cargo.toml \
             drivers/input/virtio-input/Cargo.toml \
             drivers/sec/amd-psp/Cargo.toml \
@@ -108,4 +132,48 @@ jobs:
           do
             echo "=== Testing $manifest ==="
             cargo test --manifest-path "$manifest"
+          done
+
+  pki-hygiene:
+    name: 5-Tier PKI & Certificate Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify zero private keys and valid 5-tier PKI chain + OIDs
+        run: |
+          set -euo pipefail
+          dir="config/certs"
+          if [ ! -d "$dir" ]; then
+            echo "::error::Missing public certs directory $dir"
+            exit 1
+          fi
+          if find "$dir" -type f \( -name '*.key' -o -name '*.p12' -o -name '*.pfx' -o -name '*.pem' \) | grep -q .; then
+            echo "::error::Private key or disallowed key file found in $dir"
+            exit 1
+          fi
+          if grep -rn "PRIVATE KEY" "$dir" >/dev/null 2>&1; then
+            echo "::error::PRIVATE KEY block found in $dir"
+            exit 1
+          fi
+          openssl verify -CAfile "${dir}/dinoforge-root-ca.crt" \
+            "${dir}/dinoforge-tier0-kernel-ca.crt" \
+            "${dir}/dinoforge-tier1-driver-ca.crt" \
+            "${dir}/dinoforge-tier2-system-ca.crt" \
+            "${dir}/dinoforge-tier3-pkg-ca.crt" \
+            "${dir}/dinoforge-tier4-tls-ca.crt"
+          for spec in \
+            "0:dinoforge-tier0-kernel-ca.crt" \
+            "1:dinoforge-tier1-driver-ca.crt" \
+            "2:dinoforge-tier2-system-ca.crt" \
+            "3:dinoforge-tier3-pkg-ca.crt" \
+            "4:dinoforge-tier4-tls-ca.crt"
+          do
+            tier="${spec%%:*}"
+            file="${spec#*:}"
+            oid="1.3.6.1.4.1.61337.1.${tier}"
+            if ! openssl x509 -in "${dir}/${file}" -noout -text | grep -qF "$oid"; then
+              echo "::error::${dir}/${file} missing expected Tier OID ${oid}"
+              exit 1
+            fi
           done

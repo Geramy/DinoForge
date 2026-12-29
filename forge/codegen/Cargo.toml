@@ -7,3 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 forge-manifest = { path = "../manifest" }
+runtime-abi = { path = "../../runtime/abi" }
+
+[dev-dependencies]
+toml.workspace = true

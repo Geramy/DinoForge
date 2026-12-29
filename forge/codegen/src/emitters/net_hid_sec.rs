@@ -43,10 +43,41 @@ fn emit_network(manifest: &MachineManifest, repo_root: &Path, plan: &mut Machine
         );
         plan.add_pci_bind(
             "            if self.net0.is_none() && drv_virtio_net::VirtioNetHw::matches(d) {\n\
-             \x20               self.net0 = Some(drv_virtio_net::bind_engine::<TargetDma, _, _>(&mut ctx)?);\n\
+             \x20               let mut nic = drv_virtio_net::bind_engine::<TargetDma, _, _>(&mut ctx)?;\n\
+             \x20               nic.enable_interrupts();\n\
+             \x20               self.net0 = Some(nic);\n\
              \x20               bound_any = true;\n\
              \x20           }",
             true,
+        );
+        plan.extra_methods.push(
+            "    /// Retains a bound `VirtioNetDevice` inside `MachineDevices::net0`.\n\
+             \x20   pub fn retain_virtio_net(&mut self, nic: drv_virtio_net::VirtioNetDevice<TargetDma>) {\n\
+             \x20       self.net0 = Some(nic);\n\
+             \x20   }\n\n\
+             \x20   /// Takes ownership of `MachineDevices::net0`.\n\
+             \x20   pub fn take_virtio_net(&mut self) -> Option<drv_virtio_net::VirtioNetDevice<TargetDma>> {\n\
+             \x20       self.net0.take()\n\
+             \x20   }\n\n\
+             \x20   /// Mutable access to the retained `VirtioNetDevice`.\n\
+             \x20   pub fn virtio_net_mut(&mut self) -> Option<&mut drv_virtio_net::VirtioNetDevice<TargetDma>> {\n\
+             \x20       self.net0.as_mut()\n\
+             \x20   }\n\n\
+             \x20   /// Enables RX/TX interrupts on `net0`.\n\
+             \x20   pub fn net0_enable_interrupts(&mut self) {\n\
+             \x20       if let Some(nic) = self.net0.as_mut() {\n\
+             \x20           nic.enable_interrupts();\n\
+             \x20       }\n\
+             \x20   }\n\n\
+             \x20   /// Acknowledges a `virtio-net` interrupt and wakes waiters via `IrqWakeSink`.\n\
+             \x20   pub fn net0_on_irq<W: kernel_driver_kit::net_crtp::IrqWakeSink>(\n\
+             \x20       &mut self,\n\
+             \x20       wake: &W,\n\
+             \x20       iface_idx: usize,\n\
+             \x20   ) -> Option<kernel_driver_kit::net_crtp::IrqStatus> {\n\
+             \x20       self.net0.as_mut().map(|nic| nic.on_irq(wake, iface_idx))\n\
+             \x20   }"
+                .to_string(),
         );
     }
 
@@ -61,10 +92,41 @@ fn emit_network(manifest: &MachineManifest, repo_root: &Path, plan: &mut Machine
         );
         plan.add_pci_bind(
             "            if self.e1000e0.is_none() && drv_intel_e1000e::IntelE1000eHw::matches(d) {\n\
-             \x20               self.e1000e0 = Some(drv_intel_e1000e::bind_engine::<TargetDma, _, _>(&mut ctx)?);\n\
+             \x20               let mut nic = drv_intel_e1000e::bind_engine::<TargetDma, _, _>(&mut ctx)?;\n\
+             \x20               nic.enable_interrupts();\n\
+             \x20               self.e1000e0 = Some(nic);\n\
              \x20               bound_any = true;\n\
              \x20           }",
             true,
+        );
+        plan.extra_methods.push(
+            "    /// Retains a bound `IntelE1000eDevice` inside `MachineDevices::e1000e0`.\n\
+             \x20   pub fn retain_e1000e(&mut self, nic: drv_intel_e1000e::IntelE1000eDevice<TargetDma>) {\n\
+             \x20       self.e1000e0 = Some(nic);\n\
+             \x20   }\n\n\
+             \x20   /// Takes ownership of `MachineDevices::e1000e0`.\n\
+             \x20   pub fn take_e1000e(&mut self) -> Option<drv_intel_e1000e::IntelE1000eDevice<TargetDma>> {\n\
+             \x20       self.e1000e0.take()\n\
+             \x20   }\n\n\
+             \x20   /// Mutable access to the retained `IntelE1000eDevice`.\n\
+             \x20   pub fn e1000e_mut(&mut self) -> Option<&mut drv_intel_e1000e::IntelE1000eDevice<TargetDma>> {\n\
+             \x20       self.e1000e0.as_mut()\n\
+             \x20   }\n\n\
+             \x20   /// Enables RX/TX/Link interrupts on `e1000e0`.\n\
+             \x20   pub fn e1000e0_enable_interrupts(&mut self) {\n\
+             \x20       if let Some(nic) = self.e1000e0.as_mut() {\n\
+             \x20           nic.enable_interrupts();\n\
+             \x20       }\n\
+             \x20   }\n\n\
+             \x20   /// Acknowledges an `e1000e` interrupt and wakes waiters via `IrqWakeSink`.\n\
+             \x20   pub fn e1000e0_on_irq<W: kernel_driver_kit::eth_ring_crtp::IrqWakeSink>(\n\
+             \x20       &mut self,\n\
+             \x20       wake: &W,\n\
+             \x20       iface_idx: usize,\n\
+             \x20   ) -> Option<kernel_driver_kit::eth_ring_crtp::IrqStatus> {\n\
+             \x20       self.e1000e0.as_mut().map(|nic| nic.on_irq(wake, iface_idx))\n\
+             \x20   }"
+                .to_string(),
         );
     }
 

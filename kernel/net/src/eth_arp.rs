@@ -1,5 +1,9 @@
 //! Layer-2 Ethernet II framing (802.1Q VLAN aware) and ARP cache / resolver.
 
+extern crate alloc;
+
+use alloc::vec::Vec;
+
 pub const ETH_TYPE_IPV4: u16 = 0x0800;
 pub const ETH_TYPE_ARP: u16 = 0x0806;
 pub const ETH_TYPE_VLAN: u16 = 0x8100;
@@ -102,6 +106,8 @@ impl ArpPacket {
     }
 }
 
+pub const DEFAULT_ARP_CACHE_ENTRIES: usize = 32;
+
 #[derive(Clone, Copy)]
 struct ArpEntry {
     ip: [u8; 4],
@@ -109,39 +115,71 @@ struct ArpEntry {
 }
 
 pub struct ArpTable {
-    entries: [Option<ArpEntry>; 32],
+    entries: Vec<ArpEntry>,
+    max_entries: usize,
+    evict_cursor: usize,
 }
 
 impl ArpTable {
     pub const fn new() -> Self {
         Self {
-            entries: [None; 32],
+            entries: Vec::new(),
+            max_entries: DEFAULT_ARP_CACHE_ENTRIES,
+            evict_cursor: 0,
         }
     }
 
+    pub fn set_max_entries(&mut self, max_entries: usize) {
+        let clamped = max_entries.clamp(8, 8192);
+        self.max_entries = clamped;
+        if self.entries.len() > clamped {
+            self.entries.truncate(clamped);
+            self.evict_cursor %= clamped;
+        }
+    }
+
+    #[inline]
+    pub fn max_entries(&self) -> usize {
+        self.max_entries
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn insert(&mut self, ip: [u8; 4], mac: [u8; 6]) {
-        for slot in self.entries.iter_mut() {
-            if let Some(e) = slot
-                && e.ip == ip
-            {
+        for e in self.entries.iter_mut() {
+            if e.ip == ip {
                 e.mac = mac;
                 return;
             }
         }
-        for slot in self.entries.iter_mut() {
-            if slot.is_none() {
-                *slot = Some(ArpEntry { ip, mac });
-                return;
-            }
+        let cap = self.max_entries.max(1);
+        if self.entries.len() < cap {
+            self.entries.push(ArpEntry { ip, mac });
+        } else {
+            let idx = self.evict_cursor % cap;
+            self.entries[idx] = ArpEntry { ip, mac };
+            self.evict_cursor = (idx + 1) % cap;
         }
-        self.entries[0] = Some(ArpEntry { ip, mac });
     }
 
     pub fn lookup(&self, ip: [u8; 4]) -> Option<[u8; 6]> {
         self.entries
             .iter()
-            .flatten()
             .find(|e| e.ip == ip)
             .map(|e| e.mac)
+    }
+}
+
+impl Default for ArpTable {
+    fn default() -> Self {
+        Self::new()
     }
 }

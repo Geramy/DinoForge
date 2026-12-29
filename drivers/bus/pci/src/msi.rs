@@ -1,6 +1,7 @@
 use crate::ecam::{EcamSpace, PciBdf, PciDevice};
 use crate::rebar::VirtualMmioBridge;
 use core::sync::atomic::{Ordering, fence};
+use kernel_hal::mmio::{mmio_read64, mmio_write32};
 use kernel_hal::{FrameAllocator, HalError, MsiConfig, PageTable, VirtAddr};
 
 pub const PCI_CAP_ID_MSI: u8 = 0x05;
@@ -29,13 +30,13 @@ impl MsixTable {
         let base = self.table_virt.as_u64() + (entry_idx as u64) * 16;
         unsafe {
             // Mask vector while updating address/data
-            core::ptr::write_volatile((base + 12) as *mut u32, 1);
-            core::ptr::write_volatile(base as *mut u32, cfg.address as u32);
-            core::ptr::write_volatile((base + 4) as *mut u32, (cfg.address >> 32) as u32);
-            core::ptr::write_volatile((base + 8) as *mut u32, cfg.data);
+            mmio_write32(base + 12, 1);
+            mmio_write32(base, cfg.address as u32);
+            mmio_write32(base + 4, (cfg.address >> 32) as u32);
+            mmio_write32(base + 8, cfg.data);
             fence(Ordering::Release);
             // Unmask vector (Vector Control bit 0 = 0)
-            core::ptr::write_volatile((base + 12) as *mut u32, 0);
+            mmio_write32(base + 12, 0);
         }
         Ok(())
     }
@@ -45,8 +46,8 @@ impl MsixTable {
         if entry_idx >= self.table_size {
             return Err(HalError::Exhausted);
         }
-        let ctrl_ptr = (self.table_virt.as_u64() + (entry_idx as u64) * 16 + 12) as *mut u32;
-        unsafe { core::ptr::write_volatile(ctrl_ptr, u32::from(masked)) };
+        let ctrl_addr = self.table_virt.as_u64() + (entry_idx as u64) * 16 + 12;
+        unsafe { mmio_write32(ctrl_addr, u32::from(masked)) };
         Ok(())
     }
 
@@ -57,9 +58,7 @@ impl MsixTable {
         }
         let qword_idx = (entry_idx / 64) as u64;
         let bit = entry_idx % 64;
-        let qword = unsafe {
-            core::ptr::read_volatile((self.pba_virt.as_u64() + qword_idx * 8) as *const u64)
-        };
+        let qword = unsafe { mmio_read64(self.pba_virt.as_u64() + qword_idx * 8) };
         Ok(((qword >> bit) & 1) != 0)
     }
 }

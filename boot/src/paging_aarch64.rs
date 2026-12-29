@@ -136,6 +136,25 @@ impl PageTableBuilder {
     }
 }
 
+/// Cleans D-cache lines to PoU across `[va, va + len)` using `CTR_EL0.DminLine`.
+pub(crate) fn clean_dcache_pou_range(va: u64, len: usize) {
+    if len == 0 {
+        return;
+    }
+    let ctr: u64;
+    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
+    let d_line = (4u64 << ((ctr >> 16) & 0xf)).max(16);
+    let mut addr = va & !(d_line - 1);
+    let end = va.saturating_add(len as u64);
+    unsafe {
+        while addr < end {
+            asm!("dc cvau, {}", in(reg) addr, options(nostack, preserves_flags));
+            addr += d_line;
+        }
+        asm!("dsb sy", options(nostack, preserves_flags));
+    }
+}
+
 /// Installs MAIR_EL1, TCR_EL1 (48-bit VA, 4K granule), TTBR0_EL1, TTBR1_EL1, enables FP/NEON,
 /// switches to the higher-half stack, and branches to `_start(boot_info_virt)`.
 pub unsafe fn jump_to_kernel(
@@ -158,14 +177,32 @@ pub unsafe fn jump_to_kernel(
         | (3 << 28)
         | (2 << 30)
         | (5 << 32);
+    // Normalize SCTLR_EL1 before branching to kernel:
+    // set M|C|SA|SA0|EOS|I|DZE|UCT|EIS|SPAN|UCI, clear A|WXN|E0E|EE.
+    const SCTLR_CLEAR: u64 = (1 << 1) | (1 << 19) | (1 << 24) | (1 << 25);
+    const SCTLR_SET: u64 = (1 << 0)
+        | (1 << 2)
+        | (1 << 3)
+        | (1 << 4)
+        | (1 << 11)
+        | (1 << 12)
+        | (1 << 14)
+        | (1 << 15)
+        | (1 << 22)
+        | (1 << 23)
+        | (1 << 26);
 
     unsafe {
         asm!(
             "msr daifset, #0xf",
-            // Enable FP/NEON/SIMD in EL1/EL0
+            // Enable FP/NEON/SIMD in EL1/EL0 (CPACR_EL1.FPEN = 0b11)
             "mrs x9, cpacr_el1",
             "orr x9, x9, #(3 << 20)",
             "msr cpacr_el1, x9",
+            // Allow EL0 counter/timer reads (`EL0PCTEN | EL0VCTEN`)
+            "mrs x9, cntkctl_el1",
+            "orr x9, x9, #3",
+            "msr cntkctl_el1, x9",
             "isb",
             // Disable MMU briefly (identity-mapped trampoline, zero RAM accesses)
             "dsb sy",
@@ -173,7 +210,7 @@ pub unsafe fn jump_to_kernel(
             "bic x9, x9, #1",
             "msr sctlr_el1, x9",
             "isb",
-            // Install MAIR, TCR, TTBR0, TTBR1 and invalidate all TLBs
+            // Install MAIR, TCR, TTBR0, TTBR1 and invalidate all TLBs + I-cache
             "msr mair_el1, x20",
             "msr tcr_el1, x21",
             "msr ttbr0_el1, x22",
@@ -182,18 +219,21 @@ pub unsafe fn jump_to_kernel(
             "tlbi vmalle1",
             "dsb sy",
             "isb",
-            // Re-enable MMU + I/D caches
+            // Re-enable MMU + I/D caches with normalized SCTLR_EL1 and flush I-cache before jumping
             "mrs x9, sctlr_el1",
-            "orr x9, x9, #1",
-            "orr x9, x9, #(1 << 2)",
-            "orr x9, x9, #(1 << 12)",
+            "bic x9, x9, x27",
+            "orr x9, x9, x28",
             "msr sctlr_el1, x9",
+            "dsb sy",
+            "ic iallu",
             "dsb sy",
             "isb",
             // Switch to higher-half stack and jump into kernel _start(x0 = boot_info_virt)
             "mov sp, x24",
             "mov x0, x25",
             "br x26",
+            in("x27") SCTLR_CLEAR,
+            in("x28") SCTLR_SET,
             in("x20") mair,
             in("x21") tcr,
             in("x22") ttbr0_phys,

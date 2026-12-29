@@ -1,6 +1,9 @@
 use crate::acpi::EcamRegion;
 use crate::msi::{PCI_CAP_ID_MSI, PCI_CAP_ID_MSIX};
 use crate::rebar::{self, RebarEntry};
+use kernel_hal::mmio::{
+    mmio_read8, mmio_read16, mmio_read32, mmio_write8, mmio_write16, mmio_write32,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PciBdf {
@@ -76,32 +79,32 @@ impl EcamSpace {
 
     #[inline]
     pub fn read8(&self, bdf: PciBdf, offset: u16) -> u8 {
-        unsafe { core::ptr::read_volatile(self.addr(bdf, offset) as *const u8) }
+        unsafe { mmio_read8(self.addr(bdf, offset)) }
     }
 
     #[inline]
     pub fn read16(&self, bdf: PciBdf, offset: u16) -> u16 {
-        unsafe { core::ptr::read_volatile(self.addr(bdf, offset) as *const u16) }
+        unsafe { mmio_read16(self.addr(bdf, offset)) }
     }
 
     #[inline]
     pub fn read32(&self, bdf: PciBdf, offset: u16) -> u32 {
-        unsafe { core::ptr::read_volatile(self.addr(bdf, offset) as *const u32) }
+        unsafe { mmio_read32(self.addr(bdf, offset)) }
     }
 
     #[inline]
     pub fn write8(&self, bdf: PciBdf, offset: u16, val: u8) {
-        unsafe { core::ptr::write_volatile(self.addr(bdf, offset) as *mut u8, val) };
+        unsafe { mmio_write8(self.addr(bdf, offset), val) };
     }
 
     #[inline]
     pub fn write16(&self, bdf: PciBdf, offset: u16, val: u16) {
-        unsafe { core::ptr::write_volatile(self.addr(bdf, offset) as *mut u16, val) };
+        unsafe { mmio_write16(self.addr(bdf, offset), val) };
     }
 
     #[inline]
     pub fn write32(&self, bdf: PciBdf, offset: u16, val: u32) {
-        unsafe { core::ptr::write_volatile(self.addr(bdf, offset) as *mut u32, val) };
+        unsafe { mmio_write32(self.addr(bdf, offset), val) };
     }
 
     pub fn enable_bus_master_and_mmio(&self, bdf: PciBdf) {

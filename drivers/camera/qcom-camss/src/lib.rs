@@ -17,6 +17,8 @@ pub mod device;
 pub mod engine;
 pub mod isp;
 pub mod sensors;
+pub mod zc_camss;
 
 pub use device::{CamssMmioMap, QcomCamssHw};
 pub use engine::{CameraEngine, CameraEngineState, CameraHw};
+pub use zc_camss::*;

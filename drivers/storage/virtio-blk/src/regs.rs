@@ -2,6 +2,8 @@
 
 pub const VIRTQ_DESC_F_NEXT: u16 = 1;
 pub const VIRTQ_DESC_F_WRITE: u16 = 2;
+pub const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1;
+pub const VIRTIO_BLK_S_OK: u8 = 0;
 pub const QUEUE_SIZE: u16 = 16;
 
 // VirtIO Block feature bits (Feature Word 0)

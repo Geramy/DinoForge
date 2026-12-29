@@ -4,8 +4,8 @@ schema_version = 1
 # (`HAC-001` Erista / `T210` & Mariko `T210B01` / `HAC-001(-01)` / OLED `HEG-001` / Lite `HDH-001`):
 #
 # BOOTLOADER NOTE:
-#   Bootable via Hekate / L4T (`dinoforge-nintendo-switch-1-Image` with 64-byte ARM64 `ARM\x64`
-#   Linux Image header) or Switch U-Boot UEFI (`esp/EFI/BOOT/BOOTAA64.EFI` + `KERNEL.ELF`).
+#   Currently emits a UEFI development ESP (`esp/EFI/BOOT/BOOTAA64.EFI` + `KERNEL.ELF`) via
+#   `[boot].protocol = "uefi"`; native Hekate/L4T `Image` + BL31/BL33 bundle is gated on `"hekate-l4t"`.
 #
 # Hardware Specification:
 #   SoC:       NVIDIA Tegra X1 (`T210` 20 nm / Mariko `T210B01` 16 nm)
@@ -54,6 +54,186 @@ dma_coherent = true
 protocol = "uefi"
 firmware_table = "devicetree"
 console = ["serial", "gop"]
+soc_rev = "T210"
+car_base = 0x60006000
+pmc_base = 0x7000E400
+mc_base = 0x70019000
+emc_base = 0x7001B000
+dc_base = 0x54200000
+dsi_base = 0x54300000
+pinmux_base = 0x70000800
+gpio_base = 0x6000D000
+uart_base = 0x70006000
+timer_base = 0x60005000
+
+[boot.memory_training]
+enabled = true
+mode = "tegra210_emc"
+dram_base = 0x80000000
+max_size_mib = 4096
+strap_gpio_base = 0x7000E400
+strap_mask = 0x0F
+init_khz = 204000
+target_khz = 1600000
+
+[[boot.ram_profiles]]
+strap_id = 0
+soc_rev = "T210"
+vendor = "Samsung"
+dram_type = "LPDDR4"
+init_khz = 204000
+target_khz = 1600000
+size_mib = 4096
+emc_timings = [
+  { offset = 0x002C, value = 0x00000031 },
+  { offset = 0x0030, value = 0x000000B4 },
+  { offset = 0x0034, value = 0x00000018 },
+  { offset = 0x0038, value = 0x0000000E },
+  { offset = 0x0028, value = 0x00000001 },
+]
+mc_timings = [
+  { offset = 0x0050, value = 0x00001000 },
+  { offset = 0x00E8, value = 0x00000001 },
+]
+
+[[boot.ram_profiles]]
+strap_id = 1
+soc_rev = "T210"
+vendor = "Hynix"
+dram_type = "LPDDR4"
+init_khz = 204000
+target_khz = 1600000
+size_mib = 4096
+emc_timings = [
+  { offset = 0x002C, value = 0x00000033 },
+  { offset = 0x0030, value = 0x000000B8 },
+  { offset = 0x0034, value = 0x0000001A },
+  { offset = 0x0038, value = 0x0000000F },
+  { offset = 0x0028, value = 0x00000001 },
+]
+mc_timings = [
+  { offset = 0x0050, value = 0x00001000 },
+  { offset = 0x00E8, value = 0x00000001 },
+]
+
+[[boot.ram_profiles]]
+strap_id = 2
+soc_rev = "T210"
+vendor = "Micron"
+dram_type = "LPDDR4"
+init_khz = 204000
+target_khz = 1600000
+size_mib = 4096
+emc_timings = [
+  { offset = 0x002C, value = 0x00000032 },
+  { offset = 0x0030, value = 0x000000B4 },
+  { offset = 0x0034, value = 0x00000019 },
+  { offset = 0x0038, value = 0x0000000E },
+  { offset = 0x0028, value = 0x00000001 },
+]
+mc_timings = [
+  { offset = 0x0050, value = 0x00001000 },
+  { offset = 0x00E8, value = 0x00000001 },
+]
+
+[[boot.ram_profiles]]
+strap_id = 4
+soc_rev = "T210B01"
+vendor = "Samsung"
+dram_type = "LPDDR4X"
+init_khz = 204000
+target_khz = 1600000
+size_mib = 4096
+emc_timings = [
+  { offset = 0x002C, value = 0x0000002F },
+  { offset = 0x0030, value = 0x000000A8 },
+  { offset = 0x0034, value = 0x00000017 },
+  { offset = 0x0038, value = 0x0000000D },
+  { offset = 0x0028, value = 0x00000001 },
+]
+mc_timings = [
+  { offset = 0x0050, value = 0x00001000 },
+  { offset = 0x00E8, value = 0x00000001 },
+]
+
+[[boot.ram_profiles]]
+strap_id = 5
+soc_rev = "T210B01"
+vendor = "Hynix"
+dram_type = "LPDDR4X"
+init_khz = 204000
+target_khz = 1600000
+size_mib = 4096
+emc_timings = [
+  { offset = 0x002C, value = 0x00000031 },
+  { offset = 0x0030, value = 0x000000AC },
+  { offset = 0x0034, value = 0x00000018 },
+  { offset = 0x0038, value = 0x0000000E },
+  { offset = 0x0028, value = 0x00000001 },
+]
+mc_timings = [
+  { offset = 0x0050, value = 0x00001000 },
+  { offset = 0x00E8, value = 0x00000001 },
+]
+
+[[boot.ram_profiles]]
+strap_id = 6
+soc_rev = "T210B01"
+vendor = "Micron"
+dram_type = "LPDDR4X"
+init_khz = 204000
+target_khz = 1600000
+size_mib = 4096
+emc_timings = [
+  { offset = 0x002C, value = 0x00000030 },
+  { offset = 0x0030, value = 0x000000AA },
+  { offset = 0x0034, value = 0x00000018 },
+  { offset = 0x0038, value = 0x0000000E },
+  { offset = 0x0028, value = 0x00000001 },
+]
+mc_timings = [
+  { offset = 0x0050, value = 0x00001000 },
+  { offset = 0x00E8, value = 0x00000001 },
+]
+
+[boot.display]
+enabled = true
+width = 1280
+height = 720
+stride_pixels = 1280
+bpp = 32
+controller = "tegra-dc"
+panel = "jdi-lpm062m326a"
+refresh_hz = 60
+dsi_lanes = 4
+pixel_clock_khz = 78000
+framebuffer_base = 0xC0000000
+backlight_pwm_base = 0x7000A000
+backlight_duty = 180
+
+[boot.pmic]
+enabled = true
+model = "max77620"
+i2c_base = 0x7000D000
+addr = 0x3C
+i2c_bus_khz = 400
+vdd_core_mv = 1125
+vdd_mem_mv = 1100
+vddq_mv = 600
+rails = [
+  { name = "SD0_CORE", reg = 0x16, mv = 1125, enable_val = 0x32, delay_us = 250 },
+  { name = "SD1_DDR", reg = 0x17, mv = 1100, enable_val = 0x28, delay_us = 250 },
+  { name = "LDO0_DSI", reg = 0x23, mv = 1200, enable_val = 0x50, delay_us = 100 },
+  { name = "LDO2_SDMMC", reg = 0x27, mv = 3300, enable_val = 0x74, delay_us = 500 },
+]
+
+[boot.storage]
+kind = "sdmmc"
+sdmmc_base = 0x700B0000
+bus_width = 4
+max_khz = 50000
+partition_index = 0
+esp_subdir = "EFI/DINOFORGE"
 
 [pcie]
 rebar_sparse_aperture = false

@@ -23,6 +23,8 @@ pub mod gpuvm;
 pub mod ip_discovery;
 pub mod mes;
 pub mod queues;
+pub mod zc_amdgpu;
 
 pub use device::*;
 pub use mes::*;
+pub use zc_amdgpu::*;

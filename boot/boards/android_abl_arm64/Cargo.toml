@@ -1,0 +1,26 @@
+[package]
+name = "boot-board-android-abl"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Qualcomm ABL / AOSP fastboot boot ARM64 Image stub board crate for DinoForgeOS"
+
+[workspace]
+
+[[bin]]
+name = "dinoforge-android-stub"
+path = "src/stub_main.rs"
+
+[dependencies]
+blake3 = { version = "1", default-features = false, features = ["pure"] }
+boot-stage-core = { path = "../../stage-core" }
+runtime-abi = { path = "../../../runtime/abi" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

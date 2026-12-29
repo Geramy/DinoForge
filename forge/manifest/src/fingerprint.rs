@@ -30,8 +30,14 @@ impl MachineManifest {
         if !self.cpu.page_size.is_power_of_two() || self.cpu.page_size < 4096 {
             bail!("cpu.page_size must be a power of two >= 4096");
         }
-        if self.boot.protocol != "uefi" {
-            bail!("only boot.protocol = \"uefi\" is supported");
+        if !matches!(
+            self.boot.protocol.as_str(),
+            "uefi" | "hekate-l4t" | "android-abl" | "m1n1" | "opensbi"
+        ) {
+            bail!(
+                "unsupported boot.protocol '{}' (expected uefi, hekate-l4t, android-abl, m1n1, or opensbi)",
+                self.boot.protocol
+            );
         }
         Ok(())
     }

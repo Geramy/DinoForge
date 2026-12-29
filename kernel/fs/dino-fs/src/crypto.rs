@@ -189,7 +189,7 @@ pub(crate) fn block_fbe_nonce(phys_block: u64, write_epoch: u64) -> u64 {
 
 /// Derives the per-file RFC 8439 ChaCha20-Poly1305 MAC accumulator bound to the active volume
 /// master key, FBE protection class, owner ID, extent start block, and monotonic `write_epoch`.
-pub(crate) fn init_file_aead(
+pub fn init_file_aead(
     prot_class: u8,
     owner_id: u16,
     start_block: u64,

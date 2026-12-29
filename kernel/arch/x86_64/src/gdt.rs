@@ -10,7 +10,7 @@ pub const TSS_SEL: u16 = 0x28;
 /// Maximum supported logical CPUs with dedicated per-CPU GDT, TSS, and IST1 double-fault stack.
 pub const MAX_CPUS: usize = 64;
 
-const DOUBLE_FAULT_STACK_SIZE: usize = 8192;
+const DOUBLE_FAULT_STACK_SIZE: usize = 32768;
 
 #[cfg(target_arch = "x86_64")]
 #[repr(C, packed)]

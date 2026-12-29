@@ -4,7 +4,31 @@ use kernel_hal::{
 };
 
 pub const PT_LOAD: u32 = 1;
+pub const PT_INTERP: u32 = 3;
+pub const PT_PHDR: u32 = 6;
 pub const PT_TLS: u32 = 7;
+pub const PT_GNU_RELRO: u32 = 0x6474_e552;
+
+pub const ET_EXEC: u16 = 2;
+pub const ET_DYN: u16 = 3;
+
+pub use runtime_abi::elf_sig::{
+    AT_DINO_BOOT_CAP, AT_DINO_BOOT_STATUS, AT_DINO_TRUST_TIER, AT_DINO_VERIFY_POLICY,
+};
+pub const AT_NULL: u64 = 0;
+pub const AT_PHDR: u64 = 3;
+pub const AT_PHENT: u64 = 4;
+pub const AT_PHNUM: u64 = 5;
+pub const AT_PAGESZ: u64 = 6;
+pub const AT_BASE: u64 = 7;
+pub const AT_FLAGS: u64 = 8;
+pub const AT_ENTRY: u64 = 9;
+pub const AT_UID: u64 = 11;
+pub const AT_EUID: u64 = 12;
+pub const AT_GID: u64 = 13;
+pub const AT_EGID: u64 = 14;
+pub const AT_RANDOM: u64 = 25;
+pub const AT_EXECFN: u64 = 31;
 
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
@@ -25,34 +49,34 @@ pub const USER_STACK_PAGES: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Elf64Ehdr {
-    e_ident: [u8; 16],
-    e_type: u16,
-    e_machine: u16,
-    e_version: u32,
-    e_entry: u64,
-    e_phoff: u64,
-    e_shoff: u64,
-    e_flags: u32,
-    e_ehsize: u16,
-    e_phentsize: u16,
-    e_phnum: u16,
-    e_shentsize: u16,
-    e_shnum: u16,
-    e_shstrndx: u16,
+pub struct Elf64Ehdr {
+    pub e_ident: [u8; 16],
+    pub e_type: u16,
+    pub e_machine: u16,
+    pub e_version: u32,
+    pub e_entry: u64,
+    pub e_phoff: u64,
+    pub e_shoff: u64,
+    pub e_flags: u32,
+    pub e_ehsize: u16,
+    pub e_phentsize: u16,
+    pub e_phnum: u16,
+    pub e_shentsize: u16,
+    pub e_shnum: u16,
+    pub e_shstrndx: u16,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Elf64Phdr {
-    p_type: u32,
-    p_flags: u32,
-    p_offset: u64,
-    p_vaddr: u64,
-    p_paddr: u64,
-    p_filesz: u64,
-    p_memsz: u64,
-    p_align: u64,
+pub struct Elf64Phdr {
+    pub p_type: u32,
+    pub p_flags: u32,
+    pub p_offset: u64,
+    pub p_vaddr: u64,
+    pub p_paddr: u64,
+    pub p_filesz: u64,
+    pub p_memsz: u64,
+    pub p_align: u64,
 }
 
 /// Parsed `PT_TLS` thread-local storage template descriptor from a user ELF64 image.
@@ -229,6 +253,7 @@ pub fn load_user_elf_checked<A: Arch, FA: FrameAllocator>(
 
         for p in 0..num_pages {
             let page_va = va_start + (p as u64) * ps;
+            let mut page_executable = flags.executable;
             let frame_pa = if let Some(existing_pa) = pt.translate(VirtAddr::new(page_va)) {
                 // Overlapping PT_LOAD segment sharing this page boundary: reuse our mapped frame
                 // and union page permissions instead of failing with AlreadyMapped.
@@ -238,6 +263,7 @@ pub fn load_user_elf_checked<A: Arch, FA: FrameAllocator>(
                     .ok_or(HalError::AlreadyMapped)?;
                 let (_, _, prev_flags) = owned_pages[pos];
                 let merged = union_flags(prev_flags, flags);
+                page_executable = merged.executable;
                 if merged != prev_flags {
                     pt.unmap(VirtAddr::new(page_va))?;
                     pt.map(VirtAddr::new(page_va), existing_pa, merged, PageSize::Base, alloc)?;
@@ -282,6 +308,9 @@ pub fn load_user_elf_checked<A: Arch, FA: FrameAllocator>(
                         len,
                     );
                 }
+            }
+            if page_executable {
+                A::flush_icache_range(frame_virt as u64, A::PAGE_SIZE);
             }
         }
     }
@@ -338,345 +367,25 @@ pub fn load_user_elf<A: Arch, FA: FrameAllocator>(
     load_user_elf_checked::<A, FA>(elf_bytes, hhdm_offset, expected, pt, alloc)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alloc::vec;
-    use kernel_hal::{CpuId, MsiConfig, SyscallHandler, TaskContext, TimerInfo, VmRegions};
-
-    struct MockCtx;
-    impl TaskContext for MockCtx {
-        fn empty() -> Self {
-            Self
-        }
-        fn new_kernel_thread(_: fn(usize) -> !, _: usize, _: u64) -> Self {
-            Self
-        }
-    }
-
-    #[derive(Default)]
-    struct MockPageTable {
-        entries: Vec<(u64, PhysAddr, PageFlags)>,
-    }
-
-    impl MockPageTable {
-        fn flags_for(&self, va: u64) -> Option<PageFlags> {
-            self.entries
-                .iter()
-                .find(|(v, _, _)| *v == va)
-                .map(|(_, _, f)| *f)
-        }
-    }
-
-    impl PageTable for MockPageTable {
-        const LEVELS: usize = 4;
-
-        fn map(
-            &mut self,
-            va: VirtAddr,
-            pa: PhysAddr,
-            flags: PageFlags,
-            _size: PageSize,
-            _alloc: &mut impl FrameAllocator,
-        ) -> Result<(), HalError> {
-            if self.entries.iter().any(|(v, _, _)| *v == va.as_u64()) {
-                return Err(HalError::AlreadyMapped);
-            }
-            self.entries.push((va.as_u64(), pa, flags));
-            Ok(())
-        }
-
-        fn unmap(&mut self, va: VirtAddr) -> Result<PhysAddr, HalError> {
-            let pos = self
-                .entries
-                .iter()
-                .position(|(v, _, _)| *v == va.as_u64())
-                .ok_or(HalError::NotMapped)?;
-            let (_, pa, _) = self.entries.remove(pos);
-            Ok(pa)
-        }
-
-        fn translate(&self, va: VirtAddr) -> Option<PhysAddr> {
-            self.entries
-                .iter()
-                .find(|(v, _, _)| *v == va.as_u64())
-                .map(|(_, pa, _)| *pa)
-        }
-
-        fn clone_kernel_half(&self, _alloc: &mut impl FrameAllocator) -> Result<Self, HalError> {
-            Ok(Self::default())
-        }
-
-        fn activate(&self) {}
-        fn flush_page_local(_va: VirtAddr) {}
-        fn flush_all_local() {}
-    }
-
-    struct MockArch;
-    impl Arch for MockArch {
-        const NAME: &'static str = "x86_64";
-        const PAGE_SIZE: usize = 4096;
-        const CACHE_LINE: usize = 64;
-        const HHDM_OFFSET: u64 = 0;
-        const KERNEL_BASE: u64 = 0xFFFF_8000_0000_0000;
-        const USER_STACK_ENTRY_OFFSET: u64 = 8;
-        type PageTable = MockPageTable;
-        type Context = MockCtx;
-
-        fn early_init() {}
-        fn vm_regions() -> VmRegions {
-            VmRegions {
-                hhdm_base: 0,
-                vmalloc_base: 0,
-                mmio_base: 0,
-                kernel_base: Self::KERNEL_BASE,
-            }
-        }
-        fn active_page_table() -> Self::PageTable {
-            MockPageTable::default()
-        }
-        fn clear_lower_half(_pt: &mut Self::PageTable) {}
-        fn init_traps_and_timer(_tick_hz: u32) -> TimerInfo {
-            TimerInfo {
-                irq_chip_name: "mock",
-                timer_name: "mock",
-                tick_hz: 100,
-                ticks_per_ms: 1,
-            }
-        }
-        fn init_syscalls(_handler: SyscallHandler) {}
-        unsafe fn enter_userspace(_entry_va: u64, _user_sp: u64) -> isize {
-            0
-        }
-        fn exit_userspace(_exit_code: isize) -> ! {
-            loop {}
-        }
-        fn timer_ticks() -> u64 {
-            0
-        }
-        fn allocate_msi(_target: CpuId, _vector: u8) -> MsiConfig {
-            MsiConfig { address: 0, data: 0 }
-        }
-        unsafe fn switch_context(_old: *mut Self::Context, _new: *const Self::Context) {}
-        fn cpu_id() -> CpuId {
-            CpuId(0)
-        }
-        fn disable_irqs() {}
-        fn enable_irqs() {}
-        fn halt_once() {}
-        fn halt_loop() -> ! {
-            loop {}
-        }
-        fn spin_hint() {}
-    }
-
-    struct MockFrameAlloc {
-        backing: Vec<u8>,
-        next_page: usize,
-    }
-
-    impl MockFrameAlloc {
-        fn new(num_pages: usize) -> Self {
-            Self {
-                backing: vec![0u8; num_pages * 4096],
-                next_page: 0,
-            }
-        }
-
-        fn hhdm_base(&self) -> u64 {
-            self.backing.as_ptr() as u64
-        }
-    }
-
-    impl FrameAllocator for MockFrameAlloc {
-        fn alloc_frame(&mut self) -> Option<PhysAddr> {
-            let max = self.backing.len() / 4096;
-            if self.next_page >= max {
-                return None;
-            }
-            let pa = (self.next_page * 4096) as u64;
-            self.next_page += 1;
-            Some(PhysAddr::new(pa))
-        }
-        fn alloc_contiguous(&mut self, count: usize) -> Option<PhysAddr> {
-            let max = self.backing.len() / 4096;
-            if self.next_page + count > max {
-                return None;
-            }
-            let pa = (self.next_page * 4096) as u64;
-            self.next_page += count;
-            Some(PhysAddr::new(pa))
-        }
-        fn dealloc_frame(&mut self, _frame: PhysAddr) {}
-    }
-
-    fn build_elf(machine: u16, entry: u64, phdrs: &[Elf64Phdr], payload: &[u8]) -> Vec<u8> {
-        let ehdr_size = core::mem::size_of::<Elf64Ehdr>();
-        let phdr_size = core::mem::size_of::<Elf64Phdr>();
-        let mut out = vec![0u8; ehdr_size + phdrs.len() * phdr_size + payload.len()];
-        let mut e_ident = [0u8; 16];
-        e_ident[0..4].copy_from_slice(b"\x7fELF");
-        e_ident[4] = 2; // 64-bit
-        e_ident[5] = 1; // little-endian
-        let ehdr = Elf64Ehdr {
-            e_ident,
-            e_type: 2,
-            e_machine: machine,
-            e_version: 1,
-            e_entry: entry,
-            e_phoff: ehdr_size as u64,
-            e_shoff: 0,
-            e_flags: 0,
-            e_ehsize: ehdr_size as u16,
-            e_phentsize: phdr_size as u16,
-            e_phnum: phdrs.len() as u16,
-            e_shentsize: 0,
-            e_shnum: 0,
-            e_shstrndx: 0,
-        };
-        unsafe {
-            core::ptr::write_unaligned(out.as_mut_ptr() as *mut Elf64Ehdr, ehdr);
-            for (i, &ph) in phdrs.iter().enumerate() {
-                core::ptr::write_unaligned(
-                    out.as_mut_ptr().add(ehdr_size + i * phdr_size) as *mut Elf64Phdr,
-                    ph,
-                );
-            }
-        }
-        let data_off = ehdr_size + phdrs.len() * phdr_size;
-        out[data_off..data_off + payload.len()].copy_from_slice(payload);
-        out
-    }
-
-    #[test]
-    fn rejects_wrong_machine_and_kernel_half_addresses() {
-        let payload = [0x90u8; 16];
-        let data_off = (core::mem::size_of::<Elf64Ehdr>() + core::mem::size_of::<Elf64Phdr>()) as u64;
-        let valid_ph = Elf64Phdr {
-            p_type: PT_LOAD,
-            p_flags: PF_X,
-            p_offset: data_off,
-            p_vaddr: 0x0040_0000,
-            p_paddr: 0,
-            p_filesz: 16,
-            p_memsz: 16,
-            p_align: 4096,
-        };
-
-        // Wrong architecture (AArch64 binary on x86_64 host) -> rejected!
-        let wrong_arch = build_elf(EM_AARCH64, 0x0040_0000, &[valid_ph], &payload);
-        let mut alloc = MockFrameAlloc::new(96);
-        let hhdm = alloc.hhdm_base();
-        let mut pt = MockPageTable::default();
-        assert_eq!(
-            load_user_elf::<MockArch, _>(&wrong_arch, hhdm, &mut pt, &mut alloc),
-            Err(HalError::Unsupported)
-        );
-
-        // Higher-half kernel p_vaddr -> rejected!
-        let mut kernel_ph = valid_ph;
-        kernel_ph.p_vaddr = 0xFFFF_8000_0000_0000;
-        let evil_kernel = build_elf(EM_X86_64, 0x0040_0000, &[kernel_ph], &payload);
-        assert_eq!(
-            load_user_elf::<MockArch, _>(&evil_kernel, hhdm, &mut pt, &mut alloc),
-            Err(HalError::Unsupported)
-        );
-
-        // NULL page p_vaddr -> rejected!
-        let mut null_ph = valid_ph;
-        null_ph.p_vaddr = 0x100;
-        let evil_null = build_elf(EM_X86_64, 0x0040_0000, &[null_ph], &payload);
-        assert_eq!(
-            load_user_elf::<MockArch, _>(&evil_null, hhdm, &mut pt, &mut alloc),
-            Err(HalError::Unsupported)
-        );
-    }
-
-    #[test]
-    fn handles_overlapping_pt_load_page_boundary_guard_page_and_pt_tls() {
-        let mut payload = vec![0u8; 64];
-        payload[0..16].fill(0xAA); // RX text bytes in first half of page 0x0040_0000
-        payload[16..32].fill(0xBB); // RW data bytes in second half of SAME page 0x0040_0000
-        payload[32..48].fill(0xCC); // PT_TLS init bytes
-
-        let ph_count = 3;
-        let data_off = (core::mem::size_of::<Elf64Ehdr>()
-            + ph_count * core::mem::size_of::<Elf64Phdr>()) as u64;
-
-        let ph_text = Elf64Phdr {
-            p_type: PT_LOAD,
-            p_flags: PF_X,
-            p_offset: data_off,
-            p_vaddr: 0x0040_0100,
-            p_paddr: 0,
-            p_filesz: 16,
-            p_memsz: 16,
-            p_align: 16,
-        };
-        let ph_data = Elf64Phdr {
-            p_type: PT_LOAD,
-            p_flags: PF_W,
-            p_offset: data_off + 16,
-            p_vaddr: 0x0040_0800, // shares page 0x0040_0000 with ph_text!
-            p_paddr: 0,
-            p_filesz: 16,
-            p_memsz: 32,
-            p_align: 16,
-        };
-        let ph_tls = Elf64Phdr {
-            p_type: PT_TLS,
-            p_flags: PF_W,
-            p_offset: data_off + 32,
-            p_vaddr: 0x0040_0900,
-            p_paddr: 0,
-            p_filesz: 16,
-            p_memsz: 48,
-            p_align: 16,
-        };
-
-        let elf = build_elf(EM_X86_64, 0x0040_0100, &[ph_text, ph_data, ph_tls], &payload);
-        let mut alloc = MockFrameAlloc::new(96);
-        let hhdm = alloc.hhdm_base();
-        let mut pt = MockPageTable::default();
-
-        let loaded = load_user_elf::<MockArch, _>(&elf, hhdm, &mut pt, &mut alloc).unwrap();
-        assert_eq!(loaded.entry_va, 0x0040_0100);
-        // 1 shared PT_LOAD page + 4 stack pages = 5 mapped pages.
-        assert_eq!(loaded.mapped_pages, 1 + USER_STACK_PAGES);
-
-        // Shared page must have unioned permissions (readable + writable + executable)
-        // and preserve BOTH segments' bytes intact!
-        let shared_flags = pt.flags_for(0x0040_0000).unwrap();
-        assert!(shared_flags.readable);
-        assert!(shared_flags.writable);
-        assert!(shared_flags.executable);
-        assert!(shared_flags.user);
-
-        let shared_pa = pt.translate(VirtAddr::new(0x0040_0000)).unwrap().as_u64() as usize;
-        assert_eq!(&alloc.backing[shared_pa + 0x100..shared_pa + 0x110], &[0xAAu8; 16]);
-        assert_eq!(&alloc.backing[shared_pa + 0x800..shared_pa + 0x810], &[0xBBu8; 16]);
-        assert_eq!(&alloc.backing[shared_pa + 0x810..shared_pa + 0x820], &[0x00u8; 16]);
-
-        // Guard page directly below user stack MUST be unmapped!
-        assert_eq!(loaded.stack_guard_va, USER_VA_MAX);
-        assert!(
-            pt.translate(VirtAddr::new(loaded.stack_guard_va)).is_none(),
-            "stack guard page must remain unmapped"
-        );
-        // First mapped stack page directly above guard page MUST be mapped RW, non-executable.
-        let sp_first = pt.flags_for(loaded.stack_guard_va + 4096).unwrap();
-        assert!(sp_first.writable && !sp_first.executable && sp_first.user);
-
-        // PT_TLS template must be extracted accurately.
-        assert_eq!(
-            loaded.tls_template,
-            Some(TlsTemplate {
-                vaddr: 0x0040_0900,
-                file_offset: data_off + 32,
-                file_size: 16,
-                mem_size: 48,
-                align: 16,
-            })
-        );
-    }
+/// Verifies ELF64 `.dinoforge.sig` via `kernel-crypto-pki` before mapping segments into `pt`.
+pub fn load_user_elf_verified<A: Arch, FA: FrameAllocator>(
+    elf_bytes: &[u8],
+    hhdm_offset: u64,
+    pt: &mut A::PageTable,
+    alloc: &mut FA,
+    verifier: &kernel_crypto_pki::PkiVerifier,
+    required_class: Option<kernel_crypto_pki::ArtifactClass>,
+    clock: kernel_crypto_pki::ValidityClock,
+    policy: runtime_abi::elf_sig::ElfVerifyPolicy,
+) -> Result<(LoadedUserImage, crate::elf_audit::ElfTrustVerdict), HalError> {
+    let verdict = crate::elf_audit::verify_elf64_signature_bytes(
+        verifier,
+        elf_bytes,
+        required_class,
+        clock,
+        policy,
+    )
+    .map_err(|_| HalError::Unsupported)?;
+    let img = load_user_elf::<A, FA>(elf_bytes, hhdm_offset, pt, alloc)?;
+    Ok((img, verdict))
 }

@@ -304,6 +304,30 @@ fn write_platform_devices_impl(out: &mut String, plan: &MachineEmitPlan) -> Resu
              \x20       }}\n\
              \x20   }}"
         )?;
+        if net_field == "net0" || net_field == "e1000e0" {
+            writeln!(
+                out,
+                "\n    fn net_enable_interrupts(&mut self) {{\n\
+                 \x20       if let Some(n) = self.{net_field}.as_mut() {{\n\
+                 \x20           n.enable_interrupts();\n\
+                 \x20       }}\n\
+                 \x20   }}\n\n\
+                 \x20   fn net_ack_irq(&mut self) -> (bool, bool) {{\n\
+                 \x20       struct NoopWakeSink;\n\
+                 \x20       impl kernel_driver_kit::net_crtp::IrqWakeSink for NoopWakeSink {{\n\
+                 \x20           fn wake_rx_waiters(&self, _: usize) {{}}\n\
+                 \x20           fn wake_tx_waiters(&self, _: usize) {{}}\n\
+                 \x20       }}\n\
+                 \x20       match self.{net_field}.as_mut() {{\n\
+                 \x20           Some(n) => {{\n\
+                 \x20               let st = n.on_irq(&NoopWakeSink, 0);\n\
+                 \x20               (st.rx_ready, st.tx_done)\n\
+                 \x20           }}\n\
+                 \x20           None => (false, false),\n\
+                 \x20       }}\n\
+                 \x20   }}"
+            )?;
+        }
     }
     writeln!(out, "\n    fn device_table(&self) -> &'static [runtime_abi::syscall::DeviceRecord] {{\n        DEVICE_TABLE\n    }}\n}}")?;
     Ok(())

@@ -1,7 +1,7 @@
 use crate::idt::{VECTOR_SPURIOUS, VECTOR_TIMER};
 #[cfg(target_arch = "x86_64")]
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use kernel_hal::{CpuId, MsiConfig, TimerInfo};
 
 const IA32_APIC_BASE_MSR: u32 = 0x1B;
@@ -27,6 +27,41 @@ const HHDM_OFFSET: u64 = 0xffff_8000_0000_0000;
 
 static USE_X2APIC: AtomicBool = AtomicBool::new(false);
 static XAPIC_VIRT_BASE: AtomicU64 = AtomicU64::new(0);
+static TSC_KHZ: AtomicU64 = AtomicU64::new(0);
+static TSC_BOOT_BASE: AtomicU64 = AtomicU64::new(0);
+static LAPIC_TICKS_PER_MS: AtomicU64 = AtomicU64::new(0);
+static LAPIC_PERIOD_TICKS: AtomicU32 = AtomicU32::new(0);
+static LAPIC_PERIOD_NS: AtomicU64 = AtomicU64::new(10_000_000);
+static TIMER_MODE: [AtomicU8; 64] = [const { AtomicU8::new(0) }; 64];
+static NEXT_PERIODIC_NS: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline]
+fn rdtsc_monotonic() -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags));
+    }
+    ((hi as u64) << 32) | (lo as u64)
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[inline]
+fn rdtsc_monotonic() -> u64 {
+    0
+}
+
+/// Returns sub-microsecond calibrated TSC monotonic nanoseconds if calibrated, else `None`.
+#[inline]
+pub fn tsc_now_ns() -> Option<u64> {
+    let khz = TSC_KHZ.load(Ordering::Acquire);
+    if khz == 0 {
+        return None;
+    }
+    let delta = rdtsc_monotonic().saturating_sub(TSC_BOOT_BASE.load(Ordering::Relaxed));
+    Some(((delta as u128).saturating_mul(1_000_000) / (khz as u128)) as u64)
+}
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
@@ -159,6 +194,7 @@ fn calibrate_lapic_ticks_per_ms() -> u64 {
 
     // PIT channel 2: 1193182 Hz / 100 = 11932 ticks (~10 ms)
     const PIT_10MS: u16 = 11932;
+    let tsc_start = rdtsc_monotonic();
     unsafe {
         let gate = inb(0x61);
         outb(0x61, (gate & 0xFD) | 0x01); // Gate2=1, speaker=0
@@ -177,6 +213,15 @@ fn calibrate_lapic_ticks_per_ms() -> u64 {
             spins += 1;
         }
     }
+    let tsc_end = rdtsc_monotonic();
+    if TSC_KHZ.load(Ordering::Acquire) == 0 {
+        let tsc_delta = tsc_end.saturating_sub(tsc_start);
+        let khz = (tsc_delta / 10_000).clamp(100_000, 10_000_000);
+        if tsc_delta > 0 {
+            TSC_BOOT_BASE.store(tsc_end, Ordering::Release);
+            TSC_KHZ.store(khz, Ordering::Release);
+        }
+    }
 
     let remaining = read_apic_reg(X2APIC_TIMER_CURR_MSR, LAPIC_TIMER_CURR_OFF);
     write_apic_reg(X2APIC_TIMER_INIT_MSR, LAPIC_TIMER_INIT_OFF, 0);
@@ -185,6 +230,13 @@ fn calibrate_lapic_ticks_per_ms() -> u64 {
     let per_ms = elapsed_10ms / 10;
     // Clamp to sensible bounds in case a hypervisor emulates fast/slow PIT
     per_ms.clamp(10_000, 100_000_000)
+}
+
+#[inline]
+fn program_lapic_timer(lvt: u32, init_count: u32) {
+    write_apic_reg(X2APIC_TIMER_DIV_MSR, LAPIC_TIMER_DIV_OFF, 0x3);
+    write_apic_reg(X2APIC_LVT_TIMER_MSR, LAPIC_LVT_TIMER_OFF, lvt);
+    write_apic_reg(X2APIC_TIMER_INIT_MSR, LAPIC_TIMER_INIT_OFF, init_count);
 }
 
 pub fn init(tick_hz: u32) -> TimerInfo {
@@ -201,22 +253,21 @@ pub fn init(tick_hz: u32) -> TimerInfo {
         XAPIC_VIRT_BASE.store(HHDM_OFFSET + phys_base, Ordering::Relaxed);
     }
     unsafe { wrmsr(IA32_APIC_BASE_MSR, base_msr) };
-
-    // Enable APIC software bit (bit 8) and configure spurious vector 0xFF
     write_apic_reg(X2APIC_SVR_MSR, LAPIC_SVR_OFF, 0x100 | (VECTOR_SPURIOUS as u32));
 
     let ticks_per_ms = calibrate_lapic_ticks_per_ms();
     let hz = tick_hz.max(1);
     let period_ticks = ((ticks_per_ms * 1000) / hz as u64).clamp(1_000, u32::MAX as u64) as u32;
-
-    // Arm periodic timer interrupt on VECTOR_TIMER (bit 17 = periodic)
-    write_apic_reg(X2APIC_TIMER_DIV_MSR, LAPIC_TIMER_DIV_OFF, 0x3);
-    write_apic_reg(
-        X2APIC_LVT_TIMER_MSR,
-        LAPIC_LVT_TIMER_OFF,
-        (1 << 17) | (VECTOR_TIMER as u32),
-    );
-    write_apic_reg(X2APIC_TIMER_INIT_MSR, LAPIC_TIMER_INIT_OFF, period_ticks);
+    let period_ns = 1_000_000_000u64 / hz as u64;
+    LAPIC_TICKS_PER_MS.store(ticks_per_ms, Ordering::Release);
+    LAPIC_PERIOD_TICKS.store(period_ticks, Ordering::Release);
+    LAPIC_PERIOD_NS.store(period_ns, Ordering::Release);
+    let cpu = (<crate::arch::X86_64Arch as kernel_hal::Arch>::cpu_id().0 as usize) % 64;
+    TIMER_MODE[cpu].store(0, Ordering::Release);
+    if let Some(now_ns) = tsc_now_ns() {
+        NEXT_PERIODIC_NS[cpu].store(now_ns.saturating_add(period_ns), Ordering::Relaxed);
+    }
+    program_lapic_timer((1 << 17) | (VECTOR_TIMER as u32), period_ticks);
 
     TimerInfo {
         irq_chip_name: if x2 { "x2apic" } else { "xapic" },
@@ -224,6 +275,73 @@ pub fn init(tick_hz: u32) -> TimerInfo {
         tick_hz: hz,
         ticks_per_ms,
     }
+}
+
+/// Converts a sub-tick `delta_ns` into clamped LAPIC one-shot timer ticks.
+#[inline]
+pub fn compute_subtick_lapic_ticks(delta_ns: u64, ticks_per_ms: u64, period_ticks: u32) -> Option<u32> {
+    if delta_ns == 0 || ticks_per_ms == 0 || period_ticks == 0 {
+        return None;
+    }
+    let raw = ((delta_ns as u128).saturating_mul(ticks_per_ms as u128)) / 1_000_000u128;
+    Some(raw.clamp(1, period_ticks as u128) as u32)
+}
+
+/// Arms a one-shot LAPIC timer interrupt `delta_ns` from now on the current CPU without
+/// disturbing the periodic `TIMER_TICKS` cadence.
+#[inline]
+pub fn arm_subtick_oneshot_ns(delta_ns: u64) {
+    let ticks_per_ms = LAPIC_TICKS_PER_MS.load(Ordering::Acquire);
+    let period_ticks = LAPIC_PERIOD_TICKS.load(Ordering::Acquire);
+    let Some(want_ticks) = compute_subtick_lapic_ticks(delta_ns, ticks_per_ms, period_ticks) else {
+        return;
+    };
+    let cpu = (<crate::arch::X86_64Arch as kernel_hal::Arch>::cpu_id().0 as usize) % 64;
+    if let Some(now_ns) = tsc_now_ns() {
+        let next_dl = NEXT_PERIODIC_NS[cpu].load(Ordering::Relaxed);
+        if next_dl != 0 && now_ns.saturating_add(delta_ns) >= next_dl {
+            return;
+        }
+    }
+    let curr = read_apic_reg(X2APIC_TIMER_CURR_MSR, LAPIC_TIMER_CURR_OFF);
+    if curr == 0 || want_ticks < curr {
+        TIMER_MODE[cpu].store(1, Ordering::Release);
+        program_lapic_timer(VECTOR_TIMER as u32, want_ticks);
+    }
+}
+
+/// Rearms LAPIC timer on `VECTOR_TIMER` entry; returns `true` iff this interrupt represents a
+/// full periodic boundary tick (so `TIMER_TICKS` advances at the calibrated tick rate).
+pub(crate) fn on_timer_isr_rearm(cpu_id: usize) -> bool {
+    let cpu = cpu_id % 64;
+    let mode = TIMER_MODE[cpu].load(Ordering::Acquire);
+    let period_ns = LAPIC_PERIOD_NS.load(Ordering::Relaxed).max(1_000);
+    let period_ticks = LAPIC_PERIOD_TICKS.load(Ordering::Relaxed);
+    let ticks_per_ms = LAPIC_TICKS_PER_MS.load(Ordering::Relaxed);
+    if mode == 1
+        && let Some(now_ns) = tsc_now_ns()
+    {
+        let next_dl = NEXT_PERIODIC_NS[cpu].load(Ordering::Relaxed);
+        if next_dl != 0
+            && now_ns.saturating_add(period_ns / 4) < next_dl
+            && let Some(rem_ticks) =
+                compute_subtick_lapic_ticks(next_dl - now_ns, ticks_per_ms, period_ticks)
+        {
+            TIMER_MODE[cpu].store(2, Ordering::Release);
+            program_lapic_timer(VECTOR_TIMER as u32, rem_ticks);
+            return false;
+        }
+    }
+    if mode != 0 {
+        TIMER_MODE[cpu].store(0, Ordering::Release);
+        if period_ticks > 0 {
+            program_lapic_timer((1 << 17) | (VECTOR_TIMER as u32), period_ticks);
+        }
+    }
+    if let Some(now_ns) = tsc_now_ns() {
+        NEXT_PERIODIC_NS[cpu].store(now_ns.saturating_add(period_ns), Ordering::Relaxed);
+    }
+    true
 }
 
 #[inline]
@@ -273,4 +391,10 @@ pub fn send_ipi_all_excluding_self(vector: u8) {
         }
         core::hint::spin_loop();
     }
+}
+
+/// Broadcasts a lightweight reschedule IPI waking secondary CPUs sleeping in `hlt`.
+#[inline]
+pub fn send_resched_ipi() {
+    send_ipi_all_excluding_self(crate::idt::VECTOR_RESCHED_IPI);
 }
