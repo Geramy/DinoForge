@@ -144,8 +144,11 @@ pub(super) fn map_memfd_vmo<A: Arch>(
     let mut pt = A::active_page_table();
     let mut alloc = LockedFrameAllocator(unsafe { &*(alloc_ptr as *const BitmapFrameAllocator) });
 
+    let mut priv_pas = Vec::new();
+    let mut shared_rollback: Option<(usize, Vec<usize>)> = None;
+
     if is_private {
-        let mut priv_pas = Vec::with_capacity(pages);
+        priv_pas.reserve(pages);
         let backing_snapshot = {
             let Some(b) = st.vmo_store.get(&vmo_key) else {
                 return Errno::BadCap as isize;
@@ -247,41 +250,72 @@ pub(super) fn map_memfd_vmo<A: Arch>(
         }
         backing.mapped_va = Some(va_base);
         backing.map_refcount = backing.map_refcount.saturating_add(1);
+        shared_rollback = Some((old_len, newly_allocated_indices));
+    }
+
+    let vma = DemandVma::new_anon(va_base, va_base + mapped_len, prot);
+    let add_res = if let Some(mm) = proc_mm {
+        let mut mm_g = mm.lock();
+        let res = mm_g.demand_aspace.add_vma(vma);
+        if res.is_ok() {
+            for p in 0..pages {
+                mm_g.demand_aspace
+                    .set_page_backing(va_base + (p as u64) * ps, PageBacking::Resident);
+            }
+            if !is_private {
+                mm_g.mapped_vmos
+                    .insert(va_base, (vmo_key, mapped_len, A::PAGE_SIZE));
+            }
+            if placed_via_bump {
+                mm_g.next_user_mmap_va = va_base + mapped_len;
+            }
+            mm_g.record_vma_op(VMA_OP_MAPFILE, caller_tid, va_base, mapped_len, prot);
+        }
+        res
+    } else {
+        let res = st.demand_aspace.add_vma(vma);
+        if res.is_ok() {
+            for p in 0..pages {
+                st.demand_aspace
+                    .set_page_backing(va_base + (p as u64) * ps, PageBacking::Resident);
+            }
+            if !is_private {
+                st.va_to_vmo
+                    .insert(va_base, (vmo_key, mapped_len, A::PAGE_SIZE));
+            }
+            if placed_via_bump {
+                st.next_user_mmap_va = va_base + mapped_len;
+            }
+        }
+        res
+    };
+    if let Err(err_code) = add_res {
+        for r in 0..pages {
+            let uva = VirtAddr::new(va_base + (r as u64) * ps);
+            let _ = pt.unmap(uva);
+            A::PageTable::flush_page_local(uva);
+        }
+        A::flush_tlb_shootdown_ipi();
+        if is_private {
+            for pa in priv_pas {
+                alloc.dealloc_frame(pa);
+            }
+        } else if let Some((old_len, new_indices)) = shared_rollback
+            && let Some(backing) = st.vmo_store.get_mut(&vmo_key)
+        {
+            for idx in new_indices {
+                if let Some(fpa) = backing.pages[idx].take() {
+                    alloc.dealloc_frame(fpa);
+                }
+            }
+            backing.pages.truncate(old_len);
+            backing.map_refcount = backing.map_refcount.saturating_sub(1);
+        }
+        return err_code as isize;
     }
 
     if page_flags.executable {
         A::flush_icache_range(va_base, mapped_len as usize);
-    }
-
-    let vma = DemandVma::new_anon(va_base, va_base + mapped_len, prot);
-    if let Some(mm) = proc_mm {
-        let mut mm_g = mm.lock();
-        let _ = mm_g.demand_aspace.add_vma(vma);
-        for p in 0..pages {
-            mm_g.demand_aspace
-                .set_page_backing(va_base + (p as u64) * ps, PageBacking::Resident);
-        }
-        if !is_private {
-            mm_g.mapped_vmos
-                .insert(va_base, (vmo_key, mapped_len, A::PAGE_SIZE));
-        }
-        if placed_via_bump {
-            mm_g.next_user_mmap_va = va_base + mapped_len;
-        }
-        mm_g.record_vma_op(VMA_OP_MAPFILE, caller_tid, va_base, mapped_len, prot);
-    } else {
-        let _ = st.demand_aspace.add_vma(vma);
-        for p in 0..pages {
-            st.demand_aspace
-                .set_page_backing(va_base + (p as u64) * ps, PageBacking::Resident);
-        }
-        if !is_private {
-            st.va_to_vmo
-                .insert(va_base, (vmo_key, mapped_len, A::PAGE_SIZE));
-        }
-        if placed_via_bump {
-            st.next_user_mmap_va = va_base + mapped_len;
-        }
     }
 
     let _ = (size_of::<FileStat>(), size_of::<CapId>());

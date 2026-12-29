@@ -8,7 +8,7 @@ use crate::cap::CapObject;
 use crate::mm::frame::BitmapFrameAllocator;
 use crate::state::{GfxLayerSlot, MAX_GFX_LAYERS, SYSCALL_STATE, union_damage};
 use crate::sync::SpinLock;
-use kernel_hal::{Arch, FrameAllocator};
+use kernel_hal::{Arch, FrameAllocator, PhysAddr};
 use runtime_abi::syscall::{CapId, Errno};
 
 pub(super) static HEAP_LAYER_BUFS: SpinLock<[Option<Vec<u32>>; MAX_GFX_LAYERS]> =
@@ -77,9 +77,9 @@ pub(crate) fn handle_gfx_create_layer<A: Arch>(
         None
     };
 
-    let (buf_virt, buf_cap_bytes) = if let Some((virt, cap)) = vmo_backing {
+    let (buf_virt, buf_cap_bytes, owned_contig) = if let Some((virt, cap)) = vmo_backing {
         LAYER_PINNED_VMO_KEYS.lock()[idx] = pinned_vmo_key;
-        (virt, cap)
+        (virt, cap, None)
     } else if st.alloc_ptr != 0 {
         let pages = need_bytes.div_ceil(A::PAGE_SIZE);
         let alloc = unsafe { &mut *(st.alloc_ptr as *mut BitmapFrameAllocator) };
@@ -89,7 +89,7 @@ pub(crate) fn handle_gfx_create_layer<A: Arch>(
         let virt = st.hhdm_offset + pa.as_u64();
         unsafe { core::ptr::write_bytes(virt as *mut u8, 0, need_bytes) };
         LAYER_PINNED_VMO_KEYS.lock()[idx] = None;
-        (virt, pages * A::PAGE_SIZE)
+        (virt, pages * A::PAGE_SIZE, Some((pa.as_u64(), pages, A::PAGE_SIZE)))
     } else {
         let px_count = (width as usize) * (height as usize);
         let mut hbufs = HEAP_LAYER_BUFS.lock();
@@ -97,13 +97,22 @@ pub(crate) fn handle_gfx_create_layer<A: Arch>(
         let virt = vec_buf.as_mut_ptr() as u64;
         hbufs[idx] = Some(vec_buf);
         LAYER_PINNED_VMO_KEYS.lock()[idx] = None;
-        (virt, need_bytes)
+        (virt, need_bytes, None)
     };
 
     let slot = &mut st.gfx_layers[idx];
     slot.buf_virt = buf_virt;
     slot.buf_cap_bytes = buf_cap_bytes;
     slot.vmo_key = pinned_vmo_key.unwrap_or(0);
+    if let Some((phys, pages, ps)) = owned_contig {
+        slot.owned_contig_phys = phys;
+        slot.owned_contig_pages = pages;
+        slot.owned_page_size = ps;
+    } else {
+        slot.owned_contig_phys = 0;
+        slot.owned_contig_pages = 0;
+        slot.owned_page_size = 0;
+    }
     slot.width = width;
     slot.height = height;
     slot.screen_x = 0;
@@ -157,6 +166,14 @@ pub(crate) fn handle_gfx_destroy_layer(a0: u64) -> isize {
     let pinned_vmo_key = LAYER_PINNED_VMO_KEYS.lock()[idx].take();
     if let Some(vmo_key) = pinned_vmo_key {
         st.release_vmo_mapping(vmo_key);
+    } else if slot.owned_contig_pages > 0 && slot.owned_contig_phys != 0 && st.alloc_ptr != 0 {
+        let alloc = unsafe { &mut *(st.alloc_ptr as *mut BitmapFrameAllocator) };
+        let ps = slot.owned_page_size.max(1) as u64;
+        for i in 0..slot.owned_contig_pages {
+            alloc.dealloc_frame(PhysAddr::new(slot.owned_contig_phys + (i as u64) * ps));
+        }
+        st.reclaimed_frames_total =
+            st.reclaimed_frames_total.saturating_add(slot.owned_contig_pages);
     }
     0
 }

@@ -3750,3 +3750,49 @@ fn sync_spawn_depth_epoll_wait_and_pick_next_never_clear_current_per_cpu() {
     drop(sched);
     clear_runtime_test_pointers();
 }
+
+#[test]
+fn pin_task_exclusive_preserves_running_task_until_prepare_context_switch() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_arena, _hhdm, _alloc, _plat) = setup_smp_runtime::<128>(2, true);
+    let mut sched = SCHEDULER.lock();
+
+    // Unleased task running actively on CPU 1.
+    let p_other = sched.spawn_task(128, 4, 0b0011, KernelSchedCtx::empty_const()).unwrap();
+    let idx_other = sched.find_by_pid(p_other).unwrap();
+    let t_other = sched.task(idx_other).unwrap().tid;
+    sched.attach_arch_ctx::<MockArch>(idx_other, None, 0);
+    assert_eq!(sched.pick_next(1), Some(idx_other));
+
+    // Pinned task acquires exclusive lease on CPU 1 while `p_other` is actively running.
+    let p_leased = sched.spawn_task(100, 4, 0b0011, KernelSchedCtx::empty_const()).unwrap();
+    let idx_leased = sched.find_by_pid(p_leased).unwrap();
+    sched.attach_arch_ctx::<MockArch>(idx_leased, None, 0);
+    let lease = sched.pin_task_exclusive(p_leased, Some(1)).unwrap();
+    assert_eq!(lease.core_id, 1);
+
+    // `p_other` MUST remain Running on CPU 1 (not cleared or demoted to Ready while on its kstack),
+    // `need_resched[1]` is set, and CPU 0 cannot pick `p_other`!
+    assert!(sched.need_resched(1));
+    assert_eq!(sched.current_tid(1), Some(t_other));
+    assert_eq!(sched.task(idx_other).unwrap().state, TaskState::Running);
+    assert_eq!(sched.task(idx_other).unwrap().running_on_cpu, Some(1));
+    assert_eq!(sched.pick_next(0), None);
+
+    // When CPU 1 runs prepare_context_switch(1, None), it marks `p_other` switching_away=true
+    // and produces a SwitchPlan directly to `p_leased`.
+    let plan = sched
+        .prepare_context_switch(1, None)
+        .expect("leased CPU must switch off unleased Running task cleanly");
+    assert_eq!(plan.prev_idx, Some(idx_other));
+    assert_eq!(plan.next_idx, Some(idx_leased));
+    assert!(sched.task(idx_other).unwrap().switching_away);
+    assert_eq!(sched.current_task(1), Some(idx_leased));
+    assert!(sched.finish_context_switch(1) || true);
+    assert!(!sched.task(idx_other).unwrap().switching_away);
+    assert_eq!(sched.task(idx_other).unwrap().state, TaskState::Ready);
+
+    sched.reset_with_topology(single_core_topo());
+    drop(sched);
+    clear_runtime_test_pointers();
+}

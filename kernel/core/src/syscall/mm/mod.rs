@@ -4,6 +4,7 @@
 mod dma;
 mod dma_pin;
 mod file_map;
+mod file_prefault;
 mod madvise;
 mod memfd;
 mod protect_mmap;

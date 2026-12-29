@@ -1,15 +1,14 @@
 //! Zero-copy storage runtime (`ZC_BLK_RUNTIME`), `KernelZcIrqWakeSink`, and IRQ dispatch.
 
 mod demand;
+mod fs_read;
 mod io;
 mod sendfile_zc;
 mod write_io;
 
 pub(crate) use demand::try_zc_demand_fault_map;
-pub(crate) use io::{
-    record_zc_vmo_read_hit, try_zc_read_page_from_plan, try_zc_read_vmo_page,
-};
-pub use io::try_zc_fs_read_mapped_io;
+pub use fs_read::{test_zc_read_page_from_plan_for_arch, try_zc_fs_read_mapped_io};
+pub(crate) use io::{record_zc_vmo_read_hit, try_zc_read_page_from_plan};
 pub(crate) use sendfile_zc::{read_chunk_for_sendfile, try_zc_file_to_file};
 pub(crate) use write_io::{try_handle_blk_tx_cow_fault, try_zc_write_plan};
 
@@ -17,8 +16,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::sched::{MAX_CORES, Tid};
 use crate::state::{
-    KernelCoherentDma, SCHEDULER, current_cpu_id_u16, ensure_cpu_idle_ctx, ensure_current_tid_on,
-    execute_switch_plan,
+    KernelCoherentDma, ProcessMm, SCHEDULER, SYSCALL_STATE, current_cpu_id_u16,
+    ensure_cpu_idle_ctx, ensure_current_tid_on, execute_switch_plan,
 };
 use crate::sync::SpinLock;
 use drv_iommu::AmdViIommu;
@@ -52,14 +51,23 @@ static ZC_BLK_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Registers the monomorphized active-page-table zero-copy `FsRead` handler for `<A: Arch>`.
 pub fn register_zc_arch_ops<A: Arch>() {
     fn zc_fs_read_impl<A: Arch>(
-        fs: &kernel_dino_fs::DinoFs,
+        plan: &kernel_dino_fs::DinoExtentPlan,
         name: &str,
         read_offset: usize,
         buf_va: u64,
         buf_len: usize,
         alloc_ptr: usize,
-    ) -> Option<usize> {
-        io::try_zc_fs_read_mapped_for_arch::<A>(fs, name, read_offset, buf_va, buf_len, alloc_ptr)
+        proc_mm_ptr: usize,
+    ) -> Option<(usize, u32)> {
+        fs_read::try_zc_fs_read_mapped_for_arch::<A>(
+            plan,
+            name,
+            read_offset,
+            buf_va,
+            buf_len,
+            alloc_ptr,
+            proc_mm_ptr,
+        )
     }
     ZC_FS_READ_MAPPED_FN.store(
         zc_fs_read_impl::<A> as *const () as usize as u64,
@@ -313,7 +321,14 @@ pub(super) fn wait_for_zc_ipc<A: Arch>(
     wake_chan: u32,
     seq_ref: &AtomicU64,
     observed_seq: u64,
+    proc_mm: Option<&SpinLock<ProcessMm>>,
 ) -> bool {
+    if SYSCALL_STATE.is_locked()
+        || super::fs_io::FS_IO_STATE.is_locked()
+        || proc_mm.is_some_and(|m| m.is_locked())
+    {
+        return false;
+    }
     let cpu_id = current_cpu_id_u16();
     let tid: Tid;
     {

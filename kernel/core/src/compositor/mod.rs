@@ -14,3 +14,4 @@ pub use layers::{
 };
 pub(crate) use scanout::{handle_gfx_info, init_display_surfaces};
 pub(crate) use submit::{handle_gfx_draw_text, handle_gfx_submit};
+pub use submit::test_vmo_backing_linear_ok;

@@ -242,16 +242,24 @@ pub(crate) fn handle_fs_write<A: Arch, P: PlatformDevices>(
         };
         let caller_pid = if sched_pid != 0 { sched_pid } else { active_pid };
         let zc_res = {
-            let st = SYSCALL_STATE.lock();
-            if st.alloc_ptr == 0 {
+            let (eff_alloc, proc_mm) = {
+                let st = SYSCALL_STATE.lock();
+                (st.alloc_ptr, task_mm.or_else(|| st.active_mm.as_ref().map(Arc::clone)))
+            };
+            if eff_alloc == 0 {
                 Ok(None)
             } else {
-                let proc_mm = task_mm.or_else(|| st.active_mm.as_ref().map(Arc::clone));
-                let _mm_g = proc_mm.as_ref().map(|m| m.lock());
                 let mut pt = A::active_page_table();
                 let mut alloc =
-                    LockedFrameAllocator(unsafe { &*(st.alloc_ptr as *const BitmapFrameAllocator) });
-                let r = try_zc_write_plan::<A, _, _>(caller_pid, &plan, a1, &mut pt, &mut alloc);
+                    LockedFrameAllocator(unsafe { &*(eff_alloc as *const BitmapFrameAllocator) });
+                let r = try_zc_write_plan::<A, _, _>(
+                    caller_pid,
+                    &plan,
+                    a1,
+                    &mut pt,
+                    &mut alloc,
+                    proc_mm.as_deref(),
+                );
                 if r.is_ok() {
                     A::flush_tlb_shootdown_ipi();
                 }

@@ -919,3 +919,223 @@ fn zc_fs_read_skips_page_flip_for_shared_ro_mapped_vmo_and_unwritable_vas() {
     };
     assert!(ro_slice.iter().all(|&b| b == 0x3C));
 }
+
+#[test]
+fn zc_read_never_acquires_scheduler_or_blocks_under_held_syscall_state_lock() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let mut h = Harness::new();
+
+    let payload = vec![0x7Au8; BLOCK_SIZE];
+    test_seed_fs_file(&mut h._plat.blk, "/bin/zc_lock_guard", &payload).unwrap();
+
+    let nvme_cfg = NvmeZcQueueConfig::detached(1, 0, 4096);
+    let domain = IovaDomainConfig {
+        domain_id: 3,
+        owner_pid: 0,
+        iova_base: 0x3000_0000,
+        iova_window_bytes: 0x4_0000,
+        backend: IommuBackendKind::AmdVi,
+    };
+    init_nvme_zc_channel(nvme_cfg, domain, h.hhdm, &mut *h._alloc, true, true).unwrap();
+
+    // Hold BOTH SCHEDULER and SYSCALL_STATE locks (canonical order) on this thread while no device
+    // completion thread is running. If wait_for_zc_ipc attempted SCHEDULER.lock() or
+    // execute_switch_plan while SYSCALL_STATE is locked, this would self-deadlock immediately.
+    let _sched = SCHEDULER.lock();
+    let res = kernel_core::syscall::fs::test_zc_read_page_from_plan_for_arch::<TestArch>(
+        "/bin/zc_lock_guard",
+        0x4000_0000,
+        &mut *h._alloc,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        res, None,
+        "held SYSCALL_STATE lock must force non-blocking fallback instead of SCHEDULER lock inversion"
+    );
+}
+
+#[test]
+fn zc_demand_fault_dedups_shared_ro_winner_and_preserves_already_mapped_old_pa() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let mut h = Harness::new();
+
+    let payload = vec![0xA7u8; 2 * BLOCK_SIZE];
+    test_seed_fs_file(&mut h._plat.blk, "/bin/zc_ro_dedup", &payload).unwrap();
+
+    let vblk_cfg = VirtioBlkZcConfig::detached(4096, false);
+    let domain = IovaDomainConfig {
+        domain_id: 4,
+        owner_pid: 0,
+        iova_base: 0x4000_0000,
+        iova_window_bytes: 0x8_0000,
+        backend: IommuBackendKind::AmdVi,
+    };
+    init_virtio_blk_zc_channel(
+        vblk_cfg,
+        None,
+        None,
+        domain,
+        h.hhdm,
+        &mut *h._alloc,
+        true,
+        true,
+    )
+    .unwrap();
+
+    let fd = syscall_dispatch::<TestArch, TestPlatform>(
+        SyscallNr::FsOpen as u64,
+        "/bin/zc_ro_dedup".as_ptr() as u64,
+        "/bin/zc_ro_dedup".len() as u64,
+        FS_OPEN_READ,
+        0,
+        0,
+        0,
+    );
+    assert!(fd > 0);
+    let va_ro = syscall_dispatch::<TestArch, TestPlatform>(
+        SyscallNr::VmoMapFile as u64,
+        fd as u64,
+        0,
+        (2 * BLOCK_SIZE) as u64,
+        PROT_R as u64,
+        0x5000_0000,
+        0,
+    );
+    assert_eq!(va_ro, 0x5000_0000);
+
+    // Part 1: AlreadyMapped PTE (`old_pa`) MUST NEVER be overwritten, zeroed, recycled, or freed!
+    let old_pa = h._alloc.alloc_frame().unwrap();
+    unsafe {
+        core::ptr::write_bytes(h.hhdm.wrapping_add(old_pa.as_u64()) as *mut u8, 0x5C, BLOCK_SIZE);
+    }
+    let ro_flags = PageFlags {
+        readable: true,
+        writable: false,
+        executable: false,
+        user: true,
+        global: false,
+        mem_type: kernel_hal::MemoryType::NormalWriteBack,
+    };
+    SharedTestPt
+        .map(VirtAddr::new(0x5000_0000), old_pa, ro_flags, PageSize::Base, &mut *h._alloc)
+        .unwrap();
+    let free_before_already = h._alloc.free_frames();
+    let already_res = kernel_core::syscall::fs::test_zc_read_page_from_plan_for_arch::<TestArch>(
+        "/bin/zc_ro_dedup",
+        0x5000_0000,
+        &mut *h._alloc,
+        false,
+    )
+    .unwrap();
+    assert_eq!(already_res, None);
+    assert_eq!(SharedTestPt.translate(VirtAddr::new(0x5000_0000)), Some(old_pa));
+    let old_slice = unsafe {
+        core::slice::from_raw_parts(h.hhdm.wrapping_add(old_pa.as_u64()) as *const u8, BLOCK_SIZE)
+    };
+    assert!(
+        old_slice.iter().all(|&b| b == 0x5C),
+        "AlreadyMapped old_pa must NOT be zeroed/recycled into RX pool"
+    );
+    assert_eq!(h._alloc.free_frames(), free_before_already);
+
+    // Part 2: Concurrent shared_ro_vmos winner while SYSCALL_STATE is dropped during ZC DMA (`actual_pa != pa`).
+    let winner_pa = h._alloc.alloc_frame().unwrap();
+    unsafe {
+        core::ptr::write_bytes(h.hhdm.wrapping_add(winner_pa.as_u64()) as *mut u8, 0xA7, BLOCK_SIZE);
+    }
+    let stop_dev = std::sync::Arc::new(AtomicBool::new(false));
+    let stop_clone = stop_dev.clone();
+    let hhdm = h.hhdm;
+    let injected_winner = std::sync::Arc::new(AtomicBool::new(false));
+    let injected_clone = injected_winner.clone();
+
+    let dev_thread = std::thread::spawn(move || {
+        while !stop_clone.load(Ordering::Acquire) {
+            let mut completed = false;
+            if let Some(mut rt) = ZC_BLK_RUNTIME.try_lock()
+                && let Some(ref mut ch) = rt.virtio_blk
+            {
+                let cap = ch.ring_capacity();
+                let (_, rx_ring_virt) = ch.inner.ring_virts();
+                for slot in 0..cap {
+                    let desc = unsafe {
+                        let ring = core::slice::from_raw_parts_mut(
+                            rx_ring_virt as *mut VirtioBlkZcRxDesc,
+                            cap,
+                        );
+                        &mut ring[slot]
+                    };
+                    if desc.lba != 0 && !desc.done {
+                        if !injected_clone.swap(true, Ordering::AcqRel) {
+                            // Insert winner_pa AFTER demand.rs dropped SYSCALL_STATE!
+                            let (pa_out, ins) = kernel_core::state::test_shared_ro_insert_or_retain(
+                                "bin/zc_ro_dedup",
+                                BLOCK_SIZE as u64,
+                                winner_pa,
+                            );
+                            assert_eq!((pa_out, ins), (winner_pa, true));
+                        }
+                        let slot_pa = ch.inner.rx_slot_phys(slot).unwrap();
+                        let dst_virt = hhdm.wrapping_add(slot_pa.as_u64());
+                        copy_disk_lba_into_dma(desc.lba, (desc.len as usize) / 512, dst_virt);
+                        desc.status = VIRTIO_BLK_S_OK;
+                        desc.done = true;
+                        ch.inner.hw.set_pending_irq(ZcIrqStatus {
+                            rx_ready: true,
+                            tx_done: false,
+                            iommu_fault: false,
+                            raw_cause: 1,
+                        });
+                        completed = true;
+                    }
+                }
+            }
+            if completed {
+                let _ = on_storage_zc_irq();
+            }
+            std::thread::yield_now();
+        }
+    });
+
+    // Fault page 1 (`0x5000_1000`, file offset 4096): must dedup to `winner_pa` and free losing ZC `pa`!
+    let fault_res = handle_user_page_fault::<TestArch, TestPlatform>(
+        0x5000_1010,
+        0x4000,
+        false,
+        false,
+        false,
+    );
+    stop_dev.store(true, Ordering::Release);
+    dev_thread.join().unwrap();
+    assert_eq!(fault_res, UserFaultResolution::DemandMapped);
+    assert!(injected_winner.load(Ordering::Acquire));
+    assert_eq!(
+        SharedTestPt.translate(VirtAddr::new(0x5000_1000)),
+        Some(winner_pa),
+        "demand fault must unmap losing ZC frame and remap shared_ro winner_pa"
+    );
+
+    // Sibling retain must drop 2 -> 1 cleanly (Some(winner_pa) only on final unmap).
+    assert_eq!(
+        kernel_core::state::test_shared_ro_release("bin/zc_ro_dedup", BLOCK_SIZE as u64),
+        None
+    );
+    assert_eq!(
+        syscall_dispatch::<TestArch, TestPlatform>(
+            SyscallNr::VmoUnmap as u64,
+            0x5000_0000,
+            (2 * BLOCK_SIZE) as u64,
+            0,
+            0,
+            0,
+            0,
+        ),
+        0
+    );
+    // Final release via unmap freed `winner_pa`, so test_shared_ro_release returns None.
+    assert_eq!(
+        kernel_core::state::test_shared_ro_release("bin/zc_ro_dedup", BLOCK_SIZE as u64),
+        None
+    );
+}

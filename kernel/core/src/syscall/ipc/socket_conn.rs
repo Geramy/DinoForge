@@ -250,6 +250,7 @@ pub(crate) fn handle_socket_accept<A: Arch, P: PlatformDevices>(
             }
             let peer = st.sockets.peer_addr(child_idx).unwrap_or(([0; 4], 0));
             let child_obj = CapObject::Socket {
+                slot_idx: child_idx as u32,
                 proto: 6,
                 dst_ip: peer.0,
                 dst_port: peer.1,

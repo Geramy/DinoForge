@@ -2,6 +2,8 @@
 
 use core::sync::atomic::Ordering;
 
+use crate::state::ProcessMm;
+use crate::sync::SpinLock;
 use kernel_dino_fs::{BLOCK_SIZE, DinoCrc32cStream, DinoExtentPlan, crc32c};
 use kernel_driver_kit::zc_dma_crtp::ZC_USER_RW_FLAGS;
 use kernel_hal::{Arch, FrameAllocator, HalError, PageFlags, PageTable, VirtAddr};
@@ -44,21 +46,26 @@ pub(crate) fn try_handle_blk_tx_cow_fault<PT: PageTable, FA: FrameAllocator>(
 
 /// Submits and completes a zero-copy page-aligned `FsWrite` using TX COW-pin (`0` bounce copies)
 /// over `plan`, returning `(whole_file_crc32c, aead_tag)` when all blocks complete cleanly.
+/// Caller MUST NOT hold `SYSCALL_STATE`, `FS_IO_STATE`, or `proc_mm` locks.
 pub(crate) fn try_zc_write_plan<A: Arch, PT: PageTable, FA: FrameAllocator>(
     caller_pid: u32,
     plan: &DinoExtentPlan,
     user_buf_va: u64,
     pt: &mut PT,
     alloc: &mut FA,
+    proc_mm: Option<&SpinLock<ProcessMm>>,
 ) -> Result<Option<(u32, [u8; 16])>, HalError> {
     let len = plan.size_bytes as usize;
     if len == 0 || (len & 0xFFF) != 0 || (user_buf_va & 0xFFF) != 0 {
         return Ok(None);
     }
     let blocks = len / BLOCK_SIZE;
-    for b in 0..blocks {
-        if pt.translate(VirtAddr::new(user_buf_va + (b * BLOCK_SIZE) as u64)).is_none() {
-            return Ok(None);
+    {
+        let _mm_g = proc_mm.map(|m| m.lock());
+        for b in 0..blocks {
+            if pt.translate(VirtAddr::new(user_buf_va + (b * BLOCK_SIZE) as u64)).is_none() {
+                return Ok(None);
+            }
         }
     }
     let start_block = plan.logical_to_physical_block(0).unwrap_or(0);
@@ -77,6 +84,7 @@ pub(crate) fn try_zc_write_plan<A: Arch, PT: PageTable, FA: FrameAllocator>(
         };
         let uva = VirtAddr::new(user_buf_va + (b * BLOCK_SIZE) as u64);
         let (kind, irq_wait, seq_before, pinned_pa, hhdm) = {
+            let _mm_g = proc_mm.map(|m| m.lock());
             let mut rt = ZC_BLK_RUNTIME.lock();
             if !rt.io_ready {
                 return Ok(None);
@@ -133,6 +141,7 @@ pub(crate) fn try_zc_write_plan<A: Arch, PT: PageTable, FA: FrameAllocator>(
         let mut seq_cursor = seq_before;
         loop {
             let done_cnt = {
+                let _mm_g = proc_mm.map(|m| m.lock());
                 let mut rt = ZC_BLK_RUNTIME.lock();
                 let ZcBlkRuntime {
                     ref mut nvme,
@@ -161,7 +170,8 @@ pub(crate) fn try_zc_write_plan<A: Arch, PT: PageTable, FA: FrameAllocator>(
             if done_cnt > 0 {
                 break;
             }
-            if !irq_wait || !wait_for_zc_ipc::<A>(ZC_BLK_TX_WAKE_BASE | chan_id, &ZC_TX_SEQ, seq_cursor)
+            if !irq_wait
+                || !wait_for_zc_ipc::<A>(ZC_BLK_TX_WAKE_BASE | chan_id, &ZC_TX_SEQ, seq_cursor, proc_mm)
             {
                 let mut rt = ZC_BLK_RUNTIME.lock();
                 rt.active_tx_pid = None;

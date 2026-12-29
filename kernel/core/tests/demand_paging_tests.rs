@@ -5381,3 +5381,98 @@ fn memfd_reap_on_child_exit_and_scm_rights_error_rollback() {
 
     clear_runtime_test_pointers();
 }
+
+#[test]
+fn memfd_map_rolls_back_ptes_frames_and_map_refcount_when_add_vma_fails() {
+    use kernel_core::demand_elf::DemandAddressSpace;
+    use runtime_abi::syscall::MAP_SHARED;
+
+    let _g = TEST_LOCK.lock();
+    let (_arena, hhdm, mut fa, mut plat) = setup_runtime::<128>(128, 2048);
+    while kernel_core::mm::frame::take_frame_anomaly_detail().is_some() {}
+    configure_runtime_for_test(
+        (&mut plat as *mut MockPlatform) as usize,
+        (&mut fa as *mut BitmapFrameAllocator) as usize,
+        hhdm,
+        None,
+    );
+    let free_start = fa.free_frames();
+
+    let mfd = kernel_trap_and_syscall_entry::<MockArch, MockPlatform>(
+        SyscallNr::MemfdCreate as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    );
+    assert!(mfd > 0);
+    assert_eq!(
+        kernel_trap_and_syscall_entry::<MockArch, MockPlatform>(
+            SyscallNr::FsTruncate as u64,
+            mfd as u64,
+            4096,
+            0,
+            0,
+            0,
+            0,
+        ),
+        0
+    );
+
+    // Fill `demand_aspace` to `max_vmas_limit()` with alternating protections so VMAs don't coalesce.
+    let limit = DemandAddressSpace::max_vmas_limit();
+    for i in 0..limit {
+        let prot = if (i & 1) == 0 { PROT_R } else { PROT_R | PROT_W };
+        let va = kernel_trap_and_syscall_entry::<MockArch, MockPlatform>(
+            SyscallNr::MmapAnon as u64,
+            0,
+            4096,
+            prot as u64,
+            0,
+            0,
+            0,
+        );
+        assert!(va > 0, "fill VMA {} failed", i);
+    }
+
+    let hint = 0x5000_0000u64;
+    let res = kernel_trap_and_syscall_entry::<MockArch, MockPlatform>(
+        SyscallNr::VmoMapFile as u64,
+        mfd as u64,
+        0,
+        4096,
+        (PROT_R | PROT_W) as u64,
+        hint,
+        MAP_SHARED as u64,
+    );
+    assert_eq!(res, Errno::NoMem as isize);
+    assert!(
+        MockPt::active().translate(VirtAddr::new(hint)).is_none(),
+        "failed add_vma must unmap newly mapped memfd PTEs"
+    );
+    assert_eq!(
+        fa.free_frames(),
+        free_start,
+        "failed add_vma must roll back and dealloc newly allocated memfd frames"
+    );
+
+    // map_refcount MUST have been decremented back to 0 so closing `mfd` reclaims immediately!
+    assert_eq!(
+        kernel_trap_and_syscall_entry::<MockArch, MockPlatform>(
+            SyscallNr::FsClose as u64,
+            mfd as u64,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ),
+        0
+    );
+    assert_eq!(demand_telemetry_snapshot().active_vmo_backings, 0);
+    assert_eq!(fa.free_frames(), free_start);
+
+    clear_runtime_test_pointers();
+}

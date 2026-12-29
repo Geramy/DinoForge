@@ -312,3 +312,26 @@ pub fn test_syscall_state_unlocked() -> bool {
 pub fn test_ensure_current_tid_on(cpu_id: u16) -> crate::sched::Tid {
     super::ensure_current_tid_on(cpu_id)
 }
+
+pub fn test_shared_ro_insert_or_retain(
+    file_path: &str,
+    file_page_offset: u64,
+    pa: kernel_hal::PhysAddr,
+) -> (kernel_hal::PhysAddr, bool) {
+    let key = super::SharedVmoKey {
+        file_path: alloc::string::String::from(file_path),
+        file_page_offset,
+    };
+    SYSCALL_STATE.lock().shared_ro_vmos.insert_or_retain(key, pa)
+}
+
+pub fn test_shared_ro_release(
+    file_path: &str,
+    file_page_offset: u64,
+) -> Option<kernel_hal::PhysAddr> {
+    let key = super::SharedVmoKey {
+        file_path: alloc::string::String::from(file_path),
+        file_page_offset,
+    };
+    SYSCALL_STATE.lock().shared_ro_vmos.release(&key)
+}

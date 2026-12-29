@@ -123,17 +123,22 @@ pub(crate) fn try_zc_file_to_file<A: Arch, P: PlatformDevices>(
 
     let zc_res = {
         let task_mm = current_task_mm_for_sf::<A>();
-        let st = SYSCALL_STATE.lock();
-        let eff_alloc_ptr = if st.alloc_ptr != 0 { st.alloc_ptr } else { alloc_ptr };
+        let (eff_alloc_ptr, proc_mm) = {
+            let st = SYSCALL_STATE.lock();
+            let ptr = if st.alloc_ptr != 0 { st.alloc_ptr } else { alloc_ptr };
+            let mm = task_mm.or_else(|| st.active_mm.as_ref().map(Arc::clone));
+            (ptr, mm)
+        };
         if eff_alloc_ptr == 0 {
             return Ok(false);
         }
-        let proc_mm = task_mm.or_else(|| st.active_mm.as_ref().map(Arc::clone));
-        let _mm_g = proc_mm.as_ref().map(|m| m.lock());
         let mut pt = A::active_page_table();
         let mut alloc =
             LockedFrameAllocator(unsafe { &*(eff_alloc_ptr as *const BitmapFrameAllocator) });
-        let Some(scratch_base) = find_unmapped_scratch_base(&pt, pages) else {
+        let Some(scratch_base) = ({
+            let _mm_g = proc_mm.as_ref().map(|m| m.lock());
+            find_unmapped_scratch_base(&pt, pages)
+        }) else {
             return Ok(false);
         };
 
@@ -149,22 +154,35 @@ pub(crate) fn try_zc_file_to_file<A: Arch, P: PlatformDevices>(
                 &mut pt,
                 &mut alloc,
                 None,
+                proc_mm.as_deref(),
+                false,
             ) {
                 Ok(Some((pa, _))) => mapped.push((va, pa)),
                 Ok(None) => {
+                    let _mm_g = proc_mm.as_ref().map(|m| m.lock());
                     release_scratch_pages::<A, _>(&mut pt, &mut alloc, &mapped);
                     return Ok(false);
                 }
                 Err(_) => {
+                    let _mm_g = proc_mm.as_ref().map(|m| m.lock());
                     release_scratch_pages::<A, _>(&mut pt, &mut alloc, &mapped);
                     return Err(Errno::Perm);
                 }
             }
         }
 
-        let res =
-            try_zc_write_plan::<A, _, _>(caller_pid, &out_plan, scratch_base, &mut pt, &mut alloc);
-        release_scratch_pages::<A, _>(&mut pt, &mut alloc, &mapped);
+        let res = try_zc_write_plan::<A, _, _>(
+            caller_pid,
+            &out_plan,
+            scratch_base,
+            &mut pt,
+            &mut alloc,
+            proc_mm.as_deref(),
+        );
+        {
+            let _mm_g = proc_mm.as_ref().map(|m| m.lock());
+            release_scratch_pages::<A, _>(&mut pt, &mut alloc, &mapped);
+        }
         res
     };
 
@@ -236,15 +254,21 @@ pub(crate) fn read_chunk_for_sendfile<A: Arch, P: PlatformDevices>(
             want.min((plan.size_bytes as usize).saturating_sub(read_pos)) / BLOCK_SIZE;
         if full_pages > 0 {
             let task_mm = current_task_mm_for_sf::<A>();
-            let st = SYSCALL_STATE.lock();
-            let eff_alloc_ptr = if st.alloc_ptr != 0 { st.alloc_ptr } else { alloc_ptr };
+            let (eff_alloc_ptr, proc_mm) = {
+                let st = SYSCALL_STATE.lock();
+                let ptr = if st.alloc_ptr != 0 { st.alloc_ptr } else { alloc_ptr };
+                let mm = task_mm.or_else(|| st.active_mm.as_ref().map(Arc::clone));
+                (ptr, mm)
+            };
             if eff_alloc_ptr != 0 {
-                let proc_mm = task_mm.or_else(|| st.active_mm.as_ref().map(Arc::clone));
-                let _mm_g = proc_mm.as_ref().map(|m| m.lock());
                 let mut pt = A::active_page_table();
                 let mut alloc =
                     LockedFrameAllocator(unsafe { &*(eff_alloc_ptr as *const BitmapFrameAllocator) });
-                if let Some(scratch) = find_unmapped_scratch_base(&pt, 1) {
+                let scratch_opt = {
+                    let _mm_g = proc_mm.as_ref().map(|m| m.lock());
+                    find_unmapped_scratch_base(&pt, 1)
+                };
+                if let Some(scratch) = scratch_opt {
                     for p in 0..full_pages {
                         let off = (read_pos + p * BLOCK_SIZE) as u64;
                         match try_zc_read_page_from_plan::<A, _, _>(
@@ -255,6 +279,8 @@ pub(crate) fn read_chunk_for_sendfile<A: Arch, P: PlatformDevices>(
                             &mut pt,
                             &mut alloc,
                             None,
+                            proc_mm.as_deref(),
+                            false,
                         ) {
                             Ok(Some((pa, _))) => {
                                 let src = hhdm.wrapping_add(pa.as_u64()) as *const u8;
@@ -265,6 +291,7 @@ pub(crate) fn read_chunk_for_sendfile<A: Arch, P: PlatformDevices>(
                                         BLOCK_SIZE,
                                     );
                                 }
+                                let _mm_g = proc_mm.as_ref().map(|m| m.lock());
                                 let freed = pt.unmap(VirtAddr::new(scratch)).unwrap_or(pa);
                                 A::PageTable::flush_page_local(VirtAddr::new(scratch));
                                 A::flush_tlb_shootdown_ipi();

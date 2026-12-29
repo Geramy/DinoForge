@@ -5,19 +5,18 @@ use core::sync::atomic::Ordering;
 use drv_nvme::NvmeZcError;
 use drv_virtio_blk::VirtioBlkZcError;
 use kernel_dino_fs::{
-    BLOCK_SIZE, DinoCrc32cStream, DinoExtentPlan, DinoFs, SECTORS_PER_BLOCK, crc32c,
+    BLOCK_SIZE, DinoCrc32cStream, DinoExtentPlan, SECTORS_PER_BLOCK, crc32c,
 };
 use kernel_driver_kit::net_crtp::IrqWakeSink;
-use kernel_driver_kit::zc_dma_crtp::{
-    ZC_PAGE_SIZE, ZC_USER_RW_FLAGS, ZcBlockReadCompletion, ZeroCopyBlockChannel,
-};
+use kernel_driver_kit::zc_dma_crtp::{ZC_PAGE_SIZE, ZcBlockReadCompletion, ZeroCopyBlockChannel};
 use kernel_hal::{Arch, FrameAllocator, HalError, PageFlags, PageTable, PhysAddr, VirtAddr};
 
 use super::{
     ActiveBlkKind, KernelZcIrqWakeSink, ZC_BLK_RUNTIME, ZC_BLK_RX_WAKE_BASE, ZC_CRC_CHECKS_TOTAL,
-    ZC_FS_READS_TOTAL, ZC_FS_READ_MAPPED_FN, ZC_RX_SEQ, ZC_VMO_READS_TOTAL, ZcBlkRuntime,
-    wait_for_zc_ipc,
+    ZC_RX_SEQ, ZcBlkRuntime, wait_for_zc_ipc,
 };
+use crate::state::ProcessMm;
+use crate::sync::SpinLock;
 
 struct RxInFlightGuard {
     channel_id: u32,
@@ -65,7 +64,35 @@ where
         .map_err(|_| HalError::Unsupported)
 }
 
+fn recycle_or_free_rx_frame<FA: FrameAllocator>(
+    kind: ActiveBlkKind,
+    pa: PhysAddr,
+    alloc: &mut FA,
+) {
+    let recycled = {
+        let mut rt = ZC_BLK_RUNTIME.lock();
+        let hhdm = rt.hhdm_offset;
+        match kind {
+            ActiveBlkKind::Nvme => rt
+                .nvme
+                .as_mut()
+                .is_some_and(|ch| ch.inner.recycle_page_to_rx_pool(pa, hhdm)),
+            ActiveBlkKind::VirtioBlk => rt
+                .virtio_blk
+                .as_mut()
+                .is_some_and(|ch| ch.inner.recycle_page_to_rx_pool(pa, hhdm)),
+            ActiveBlkKind::None => false,
+        }
+    };
+    if !recycled {
+        alloc.dealloc_frame(pa);
+    }
+}
+
 /// Zero-copy 4 KiB page-in into `user_va` from a pre-resolved `DinoExtentPlan`.
+/// Caller MUST NOT hold `SYSCALL_STATE`, `FS_IO_STATE`, or `proc_mm` locks.
+/// When `replace_existing_pte` is `false` (demand faults / `VmoMapFile`), an already-mapped PTE
+/// at `user_va` is NEVER overwritten, zeroed, recycled, or freed (`Ok(None)` is returned instead).
 /// Returns `(flipped_phys_addr, plaintext_crc32c)` on zero-copy completion.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_zc_read_page_from_plan<A: Arch, PT: PageTable, FA: FrameAllocator>(
@@ -76,6 +103,8 @@ pub(crate) fn try_zc_read_page_from_plan<A: Arch, PT: PageTable, FA: FrameAlloca
     pt: &mut PT,
     alloc: &mut FA,
     crc_stream: Option<&mut DinoCrc32cStream>,
+    proc_mm: Option<&SpinLock<ProcessMm>>,
+    replace_existing_pte: bool,
 ) -> Result<Option<(PhysAddr, u32)>, HalError> {
     if (file_off & 0xFFF) != 0 || (user_va.as_u64() & 0xFFF) != 0 {
         return Ok(None);
@@ -84,6 +113,12 @@ pub(crate) fn try_zc_read_page_from_plan<A: Arch, PT: PageTable, FA: FrameAlloca
         || file_off.saturating_add(BLOCK_SIZE as u64) > plan.size_bytes as u64
     {
         return Ok(None);
+    }
+    if !replace_existing_pte {
+        let _mm_g = proc_mm.map(|m| m.lock());
+        if pt.translate(user_va).is_some() {
+            return Ok(None);
+        }
     }
     let Some(phys_block) = plan.logical_to_physical_block(file_off / (BLOCK_SIZE as u64)) else {
         return Ok(None);
@@ -134,7 +169,7 @@ pub(crate) fn try_zc_read_page_from_plan<A: Arch, PT: PageTable, FA: FrameAlloca
             (chan, rt.irq_wait_enabled)
         };
         if !irq_wait_now
-            || !wait_for_zc_ipc::<A>(ZC_BLK_RX_WAKE_BASE | wait_chan, &ZC_RX_SEQ, seq_now)
+            || !wait_for_zc_ipc::<A>(ZC_BLK_RX_WAKE_BASE | wait_chan, &ZC_RX_SEQ, seq_now, proc_mm)
         {
             return Ok(None);
         }
@@ -147,7 +182,25 @@ pub(crate) fn try_zc_read_page_from_plan<A: Arch, PT: PageTable, FA: FrameAlloca
     };
     let mut seq_cursor = seq_before;
     let comp = loop {
-        let poll_res = {
+        let (poll_res, discarded_va) = {
+            let _mm_g = proc_mm.map(|m| m.lock());
+            let already_mapped = !replace_existing_pte && pt.translate(user_va).is_some();
+            let target_va = if already_mapped {
+                let mut found = None;
+                for i in 0..16u64 {
+                    let cand = VirtAddr::new(0x0000_7DFF_FFFF_F000u64 - i * (BLOCK_SIZE as u64));
+                    if pt.translate(cand).is_none() {
+                        found = Some(cand);
+                        break;
+                    }
+                }
+                let Some(scratch_va) = found else {
+                    return Ok(None);
+                };
+                scratch_va
+            } else {
+                user_va
+            };
             let mut rt = ZC_BLK_RUNTIME.lock();
             let ZcBlkRuntime {
                 ref mut nvme,
@@ -156,23 +209,42 @@ pub(crate) fn try_zc_read_page_from_plan<A: Arch, PT: PageTable, FA: FrameAlloca
                 hhdm_offset,
                 ..
             } = *rt;
-            match kind {
+            let res = match kind {
                 ActiveBlkKind::Nvme => match nvme.as_mut() {
-                    Some(ch) => poll_one_rx(ch, iommu, hhdm_offset, user_va, user_flags, pt, alloc),
+                    Some(ch) => poll_one_rx(ch, iommu, hhdm_offset, target_va, user_flags, pt, alloc),
                     None => Ok(None),
                 },
                 ActiveBlkKind::VirtioBlk => match virtio_blk.as_mut() {
-                    Some(ch) => poll_one_rx(ch, iommu, hhdm_offset, user_va, user_flags, pt, alloc),
+                    Some(ch) => poll_one_rx(ch, iommu, hhdm_offset, target_va, user_flags, pt, alloc),
                     None => Ok(None),
                 },
                 ActiveBlkKind::None => Ok(None),
-            }
+            };
+            (res, already_mapped.then_some(target_va))
         };
         match poll_res {
-            Ok(Some(c)) => break c,
+            Ok(Some(c)) => {
+                if let Some(scratch_va) = discarded_va {
+                    {
+                        let _mm_g = proc_mm.map(|m| m.lock());
+                        let _ = pt.unmap(scratch_va);
+                        A::PageTable::flush_page_local(scratch_va);
+                        A::flush_tlb_shootdown_ipi();
+                    }
+                    // Preserve existing `user_va` PTE intact; recycle our new RX frame cleanly.
+                    recycle_or_free_rx_frame(kind, c.dma.phys_addr, alloc);
+                    return Ok(None);
+                }
+                break c;
+            }
             Ok(None) => {
                 if !irq_wait
-                    || !wait_for_zc_ipc::<A>(ZC_BLK_RX_WAKE_BASE | channel_id, &ZC_RX_SEQ, seq_cursor)
+                    || !wait_for_zc_ipc::<A>(
+                        ZC_BLK_RX_WAKE_BASE | channel_id,
+                        &ZC_RX_SEQ,
+                        seq_cursor,
+                        proc_mm,
+                    )
                 {
                     return Ok(None);
                 }
@@ -182,33 +254,12 @@ pub(crate) fn try_zc_read_page_from_plan<A: Arch, PT: PageTable, FA: FrameAlloca
         }
     };
 
-    if comp.dma.replaced_user_pa.is_some() {
+    if replace_existing_pte && let Some(old_pa) = comp.dma.replaced_user_pa {
         A::PageTable::flush_page_local(user_va);
         A::flush_tlb_shootdown_ipi();
+        recycle_or_free_rx_frame(kind, old_pa, alloc);
     }
-    let (hhdm, recycled) = {
-        let mut rt = ZC_BLK_RUNTIME.lock();
-        let hhdm = rt.hhdm_offset;
-        if let Some(old_pa) = comp.dma.replaced_user_pa {
-            let pushed = match kind {
-                ActiveBlkKind::Nvme => rt
-                    .nvme
-                    .as_mut()
-                    .is_some_and(|ch| ch.inner.recycle_page_to_rx_pool(old_pa, hhdm)),
-                ActiveBlkKind::VirtioBlk => rt
-                    .virtio_blk
-                    .as_mut()
-                    .is_some_and(|ch| ch.inner.recycle_page_to_rx_pool(old_pa, hhdm)),
-                ActiveBlkKind::None => false,
-            };
-            (hhdm, pushed)
-        } else {
-            (hhdm, true)
-        }
-    };
-    if !recycled && let Some(old_pa) = comp.dma.replaced_user_pa {
-        alloc.dealloc_frame(old_pa);
-    }
+    let hhdm = ZC_BLK_RUNTIME.lock().hhdm_offset;
 
     let page_ptr = hhdm.wrapping_add(comp.dma.phys_addr.as_u64()) as *mut u8;
     let page_slice = unsafe { core::slice::from_raw_parts_mut(page_ptr, BLOCK_SIZE) };
@@ -232,167 +283,6 @@ pub(crate) fn try_zc_read_page_from_plan<A: Arch, PT: PageTable, FA: FrameAlloca
     Ok(Some((comp.dma.phys_addr, page_crc)))
 }
 
-/// Zero-copy 4 KiB page-in into `user_va` via active `ZeroCopyBlockChannel` + `DinoExtentPlan`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn try_zc_read_vmo_page<A: Arch, PT: PageTable, FA: FrameAllocator>(
-    fs: &DinoFs,
-    path: &str,
-    file_off: u64,
-    user_va: VirtAddr,
-    user_flags: PageFlags,
-    pt: &mut PT,
-    alloc: &mut FA,
-    crc_stream: Option<&mut DinoCrc32cStream>,
-) -> Result<Option<PhysAddr>, HalError> {
-    if (file_off & 0xFFF) != 0 || (user_va.as_u64() & 0xFFF) != 0 {
-        return Ok(None);
-    }
-    let Ok(plan) = fs.file_extent_plan(path) else {
-        return Ok(None);
-    };
-    let verify_whole = crc_stream.is_none() && plan.size_bytes as usize == BLOCK_SIZE && file_off == 0;
-    let Some((pa, page_crc)) = try_zc_read_page_from_plan::<A, _, _>(
-        &plan, file_off, user_va, user_flags, pt, alloc, crc_stream,
-    )? else {
-        return Ok(None);
-    };
-    if verify_whole {
-        fs.mark_verified_if_crc_matches(&plan, page_crc)?;
-    }
-    Ok(Some(pa))
-}
-
 pub(crate) fn record_zc_vmo_read_hit() {
-    ZC_VMO_READS_TOTAL.fetch_add(1, Ordering::Relaxed);
-}
-
-pub(super) fn try_zc_fs_read_mapped_for_arch<A: Arch>(
-    fs: &DinoFs,
-    name: &str,
-    read_offset: usize,
-    buf_va: u64,
-    buf_len: usize,
-    alloc_ptr: usize,
-) -> Option<usize> {
-    if buf_len < BLOCK_SIZE || (buf_va & 0xFFF) != 0 || (read_offset & 0xFFF) != 0 || alloc_ptr == 0
-    {
-        return None;
-    }
-    let plan = fs.file_extent_plan(name).ok()?;
-    if plan.protection_class == 4 {
-        return None;
-    }
-    let avail = (plan.size_bytes as usize).saturating_sub(read_offset);
-    let full_pages = avail.min(buf_len) / BLOCK_SIZE;
-    if full_pages == 0 {
-        return None;
-    }
-    let mut pt = A::active_page_table();
-    if !(0..full_pages)
-        .all(|p| pt.translate(VirtAddr::new(buf_va + (p * BLOCK_SIZE) as u64)).is_some())
-    {
-        return None;
-    }
-    let alloc_ref = unsafe { &*(alloc_ptr as *const crate::mm::frame::BitmapFrameAllocator) };
-    let mut alloc = crate::mm::frame::LockedFrameAllocator(alloc_ref);
-    let mut crc_stream = DinoCrc32cStream::new();
-    let mut zc_done = 0usize;
-    for p in 0..full_pages {
-        let off = read_offset + p * BLOCK_SIZE;
-        let uva = VirtAddr::new(buf_va + (p * BLOCK_SIZE) as u64);
-        match try_zc_read_vmo_page::<A, _, _>(
-            fs,
-            name,
-            off as u64,
-            uva,
-            ZC_USER_RW_FLAGS,
-            &mut pt,
-            &mut alloc,
-            Some(&mut crc_stream),
-        ) {
-            Ok(Some(_)) => zc_done += BLOCK_SIZE,
-            _ => break,
-        }
-    }
-    if zc_done == 0 {
-        return None;
-    }
-    if read_offset == 0 && zc_done == plan.size_bytes as usize {
-        let _ = fs.mark_verified_if_crc_matches(&plan, crc_stream.finalize());
-    }
-    ZC_FS_READS_TOTAL.fetch_add(1, Ordering::Relaxed);
-    Some(zc_done)
-}
-
-pub(crate) fn try_zc_fs_read_mapped(
-    fs: &DinoFs,
-    name: &str,
-    read_offset: usize,
-    buf_va: u64,
-    buf_len: usize,
-    alloc_ptr: usize,
-) -> Option<usize> {
-    let addr = ZC_FS_READ_MAPPED_FN.load(Ordering::Acquire);
-    if addr == 0 {
-        return None;
-    }
-    let f: fn(&DinoFs, &str, usize, u64, usize, usize) -> Option<usize> =
-        unsafe { core::mem::transmute(addr as usize) };
-    f(fs, name, read_offset, buf_va, buf_len, alloc_ptr)
-}
-
-pub fn try_zc_fs_read_mapped_io(
-    name: &str,
-    read_offset: usize,
-    buf_va: u64,
-    buf_len: usize,
-    alloc_ptr: usize,
-) -> Option<usize> {
-    if buf_len < BLOCK_SIZE || (buf_va & 0xFFF) != 0 || (read_offset & 0xFFF) != 0 || alloc_ptr == 0
-    {
-        return None;
-    }
-    let avail_pages = super::super::fs_io::fs_stat_file(name)
-        .map(|(sz, _, _)| (sz as usize).saturating_sub(read_offset) / BLOCK_SIZE)
-        .unwrap_or(0);
-    let check_pages = (buf_len / BLOCK_SIZE).min(avail_pages);
-    if check_pages == 0 {
-        return None;
-    }
-    let task_mm = {
-        let cpu = crate::state::current_cpu_id_u16();
-        let sched = crate::state::SCHEDULER.lock();
-        sched
-            .current_task(cpu)
-            .and_then(|idx| sched.task(idx))
-            .and_then(|tcb| tcb.mm.clone())
-    };
-    let st = crate::state::SYSCALL_STATE.lock();
-    let proc_mm = task_mm.or_else(|| st.active_mm.clone());
-    let mm_g = proc_mm.as_ref().map(|m| m.lock());
-    let (aspace, shared_ro, mapped_vmos) = if let Some(ref g) = mm_g {
-        (&g.demand_aspace, &g.shared_ro_vas, &g.mapped_vmos)
-    } else {
-        (&st.demand_aspace, &st.shared_ro_va_map, &st.va_to_vmo)
-    };
-    for p in 0..check_pages {
-        let page = buf_va.saturating_add((p * BLOCK_SIZE) as u64);
-        let Some(vma) = aspace.find_vma(page) else {
-            return None;
-        };
-        if (vma.flags & runtime_abi::syscall::PROT_W) == 0
-            || vma.violates_wx()
-            || vma.is_shared_ro
-            || shared_ro.contains_key(&page)
-            || mapped_vmos
-                .iter()
-                .any(|(&vbase, &(_, vlen, _))| page >= vbase && page < vbase.saturating_add(vlen))
-        {
-            return None;
-        }
-    }
-    super::super::fs_io::with_fs_ref(|fs_opt| {
-        let fs = fs_opt?;
-        try_zc_fs_read_mapped(fs, name, read_offset, buf_va, buf_len, alloc_ptr)
-    })
+    super::ZC_VMO_READS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }

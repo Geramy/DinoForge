@@ -623,3 +623,65 @@ fn scatter_gather_vmo_layer_composites_cleanly_across_noncontiguous_pages() {
     assert_eq!(dst_fb[30 * 128 + 20] & 0x00FF_FFFF, 0x00FF_0000);
     assert_eq!(dst_fb[(30 + 16) * 128 + 20] & 0x00FF_FFFF, 0x0000_FF00);
 }
+
+#[test]
+fn gfx_create_layer_without_vmo_frees_owned_frames_and_rejects_stale_sg_buf_after_vmo_pin_dma() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = CompHarness::new();
+    let free_start = h._alloc.free_frames();
+
+    // 1. GfxCreateLayer with vmo_cap = 0 allocates owned contiguous frames and frees them on DestroyLayer.
+    let lid = sys(SyscallNr::GfxCreateLayer, 64, 32, 0, 1, 0, 0);
+    assert!(lid >= 1);
+    assert!(h._alloc.free_frames() < free_start);
+    assert_eq!(sys(SyscallNr::GfxDestroyLayer, lid as u64, 0, 0, 0, 0, 0), 0);
+    assert_eq!(
+        h._alloc.free_frames(),
+        free_start,
+        "GfxDestroyLayer must free kernel-owned contiguous layer frames"
+    );
+
+    // 2. Scatter-gather VmoCreate -> VmoPinDma keeps original pages[0] non-linear unless buf_virt == hhdm + contig_pa!
+    let p0_pa = h._alloc.alloc_frame().unwrap();
+    let _gap = h._alloc.alloc_frame().unwrap();
+    let p1_pa = h._alloc.alloc_frame().unwrap();
+    let contig_pa = h._alloc.alloc_contiguous(2).unwrap();
+    let mut sg_backing = VmoBacking::new_scatter_gather(
+        p0_pa.as_u64(),
+        8192,
+        4096,
+        vec![Some(p0_pa), Some(p1_pa)],
+    );
+    sg_backing.contiguous_phys = Some(contig_pa);
+    sg_backing.contig_page_count = 2;
+
+    // Layer created BEFORE VmoPinDma holds buf_virt = hhdm + p0_pa: MUST NOT use linear path!
+    assert!(
+        !kernel_core::compositor::test_vmo_backing_linear_ok(
+            &sg_backing,
+            h.hhdm + p0_pa.as_u64(),
+            h.hhdm,
+            8192,
+        ),
+        "scatter-gather pages[0] must NEVER be treated as linear contiguous after VmoPinDma"
+    );
+    // Partial contig_page_count (< needed_pages) MUST also be rejected from linear path.
+    sg_backing.contig_page_count = 1;
+    assert!(
+        !kernel_core::compositor::test_vmo_backing_linear_ok(
+            &sg_backing,
+            h.hhdm + contig_pa.as_u64(),
+            h.hhdm,
+            8192,
+        ),
+        "contig_page_count < needed_pages must NOT use linear fast path"
+    );
+    // Full contig_page_count >= needed_pages with matching hhdm + contig_pa IS valid linear.
+    sg_backing.contig_page_count = 2;
+    assert!(kernel_core::compositor::test_vmo_backing_linear_ok(
+        &sg_backing,
+        h.hhdm + contig_pa.as_u64(),
+        h.hhdm,
+        8192,
+    ));
+}

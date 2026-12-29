@@ -296,14 +296,33 @@ fn resolve_user_fault_inner<A: Arch, P: PlatformDevices>(
         ) {
             return (res, eff_mm);
         }
-        if let Some(res) = try_zc_demand_fault_map::<A>(
-            &mut st, task_mm.as_ref(), use_task_mm, vma, fault_va, is_write, is_exec, file_path_opt.as_ref(), &mut pt,
-        ) {
-            return (res, eff_mm);
+        if crate::syscall::fs::zc_blk_io_active() {
+            match try_zc_demand_fault_map::<A>(
+                st,
+                task_mm.as_ref(),
+                use_task_mm,
+                vma,
+                fault_va,
+                is_write,
+                is_exec,
+                file_path_opt.as_ref(),
+                &mut pt,
+            ) {
+                Ok(res) => return (res, eff_mm),
+                Err(returned_st) => {
+                    st = returned_st;
+                }
+            }
         }
         if use_task_mm && let Some(ref mm_ref) = task_mm {
             let r = map_with_task_mm::<A, P>(
                 st, mm_ref, pt, fault_va, is_write, is_exec, is_present, eff_pid, dev_ptr, effective_fh, diag,
+            );
+            return (r, eff_mm);
+        }
+        if pt.translate(VirtAddr::new(page_va)).is_some() {
+            let r = handle_already_mapped::<A>(
+                &st, &mut pt, vma, page_va, is_write, is_exec, is_present, eff_pid, effective_fh,
             );
             return (r, eff_mm);
         }

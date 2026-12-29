@@ -1,7 +1,8 @@
 use super::layers::composite_scatter_gather_layer;
+use super::submit::vmo_backing_linear_ok;
 use crate::mm::frame::BitmapFrameAllocator;
 use crate::state::{ActiveSyscallState, MAX_GFX_LAYERS, union_damage};
-use kernel_hal::{Arch, FrameAllocator};
+use kernel_hal::{Arch, FrameAllocator, PhysAddr};
 use runtime_abi::syscall::{
     GFX_OP_CLEAR_GRADIENT, GFX_OP_COMPOSITE_FLUSH, GFX_OP_LAYER_BEGIN, GFX_OP_LAYER_END,
     GFX_OP_LAYER_PLACE, LoomGfxCmd,
@@ -25,11 +26,23 @@ pub(super) fn try_handle_retained_cmd<A: Arch>(
                 let idx = lid - 1;
                 let need_bytes = (lw as usize).saturating_mul(lh as usize).saturating_mul(4);
                 if st.gfx_layers[idx].buf_cap_bytes < need_bytes && st.alloc_ptr != 0 {
+                    let old_phys = st.gfx_layers[idx].owned_contig_phys;
+                    let old_pages = st.gfx_layers[idx].owned_contig_pages;
+                    let old_ps = st.gfx_layers[idx].owned_page_size.max(1) as u64;
                     let pages = (need_bytes + A::PAGE_SIZE - 1) / A::PAGE_SIZE;
                     let alloc = unsafe { &mut *(st.alloc_ptr as *mut BitmapFrameAllocator) };
                     if let Some(pa) = alloc.alloc_contiguous(pages) {
+                        if old_pages > 0 && old_phys != 0 && st.gfx_layers[idx].vmo_key == 0 {
+                            for i in 0..old_pages {
+                                alloc.dealloc_frame(PhysAddr::new(old_phys + (i as u64) * old_ps));
+                            }
+                        }
                         st.gfx_layers[idx].buf_virt = st.hhdm_offset + pa.as_u64();
                         st.gfx_layers[idx].buf_cap_bytes = pages * A::PAGE_SIZE;
+                        st.gfx_layers[idx].vmo_key = 0;
+                        st.gfx_layers[idx].owned_contig_phys = pa.as_u64();
+                        st.gfx_layers[idx].owned_contig_pages = pages;
+                        st.gfx_layers[idx].owned_page_size = A::PAGE_SIZE;
                     }
                 }
                 if st.gfx_layers[idx].buf_virt != 0
@@ -205,15 +218,17 @@ fn composite_flush(
                 for i in 0..MAX_GFX_LAYERS {
                     let l = st.gfx_layers[i];
                     if l.visible && l.valid && l.z_order == z && l.buf_virt != 0 {
+                        let need_bytes =
+                            (l.width as usize).saturating_mul(l.height as usize).saturating_mul(4);
                         let sg_backing = if l.vmo_key != 0 {
-                            st.vmo_store.get(&l.vmo_key).filter(|b| {
-                                b.contiguous_phys.is_none() && !b.is_physically_contiguous()
-                            })
+                            st.vmo_store
+                                .get(&l.vmo_key)
+                                .filter(|b| !vmo_backing_linear_ok(b, l.buf_virt, hhdm, need_bytes))
                         } else if l.buf_virt >= hhdm {
                             let key = l.buf_virt - hhdm;
-                            st.vmo_store.get(&key).filter(|b| {
-                                b.contiguous_phys.is_none() && !b.is_physically_contiguous()
-                            })
+                            st.vmo_store
+                                .get(&key)
+                                .filter(|b| !vmo_backing_linear_ok(b, l.buf_virt, hhdm, need_bytes))
                         } else {
                             None
                         };

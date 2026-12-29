@@ -184,10 +184,9 @@ impl ActiveSyscallState {
             .or_else(|| self.socket_cap_aliases.get(&cap.0).copied())
     }
 
-    pub(crate) fn retain_socket_alias(&mut self, sock_idx: usize, new_cap: CapId) {
+    pub(crate) fn retain_socket_slot_ref(&mut self, sock_idx: usize) {
         if sock_idx < MAX_SOCKETS {
             self.socket_slot_refs[sock_idx] = self.socket_slot_refs[sock_idx].saturating_add(1);
-            self.socket_cap_aliases.insert(new_cap.0, sock_idx);
         } else {
             let ext_idx = sock_idx - MAX_SOCKETS;
             if ext_idx >= self.socket_slot_refs_ext.len() {
@@ -195,41 +194,54 @@ impl ActiveSyscallState {
             }
             self.socket_slot_refs_ext[ext_idx] =
                 self.socket_slot_refs_ext[ext_idx].saturating_add(1);
-            self.socket_cap_aliases.insert(new_cap.0, sock_idx);
         }
+    }
+
+    pub(crate) fn release_socket_slot_ref(&mut self, sock_idx: usize) -> bool {
+        let refs_zero = if sock_idx < MAX_SOCKETS {
+            self.socket_slot_refs[sock_idx] = self.socket_slot_refs[sock_idx].saturating_sub(1);
+            self.socket_slot_refs[sock_idx] == 0
+        } else {
+            let ext_idx = sock_idx - MAX_SOCKETS;
+            if let Some(cnt) = self.socket_slot_refs_ext.get_mut(ext_idx) {
+                *cnt = cnt.saturating_sub(1);
+            }
+            self.socket_slot_refs_ext.get(ext_idx).copied().unwrap_or(0) == 0
+        };
+        self.get_socket_cap_slot(sock_idx).is_none() && refs_zero
+    }
+
+    #[inline]
+    pub(crate) fn link_socket_alias(&mut self, sock_idx: usize, new_cap: CapId) {
+        self.socket_cap_aliases.insert(new_cap.0, sock_idx);
+    }
+
+    pub(crate) fn retain_socket_alias(&mut self, sock_idx: usize, new_cap: CapId) {
+        self.retain_socket_slot_ref(sock_idx);
+        self.socket_cap_aliases.insert(new_cap.0, sock_idx);
     }
 
     /// Unlinks `cap` from `socket_cap_slots` / `socket_cap_aliases`, returning `Some(sock_idx)`
     /// only when the last open capability referencing `sock_idx` is released.
     pub(crate) fn release_socket_cap_ref(&mut self, cap: CapId) -> Option<usize> {
         let sock_idx = self.find_socket_slot(cap)?;
-        if self.get_socket_cap_slot(sock_idx) == Some(cap) {
+        let dec = if self.get_socket_cap_slot(sock_idx) == Some(cap) {
             self.set_socket_cap_slot(sock_idx, None);
-        } else if self.socket_cap_aliases.remove(&cap.0).is_some() {
-            if sock_idx < MAX_SOCKETS {
-                self.socket_slot_refs[sock_idx] =
-                    self.socket_slot_refs[sock_idx].saturating_sub(1);
-            } else {
-                let ext_idx = sock_idx - MAX_SOCKETS;
-                if let Some(cnt) = self.socket_slot_refs_ext.get_mut(ext_idx) {
-                    *cnt = cnt.saturating_sub(1);
-                }
-            }
-        }
-        let refs_zero = if sock_idx < MAX_SOCKETS {
-            self.socket_slot_refs[sock_idx] == 0
+            false
         } else {
-            self.socket_slot_refs_ext
-                .get(sock_idx - MAX_SOCKETS)
-                .copied()
-                .unwrap_or(0)
-                == 0
+            self.socket_cap_aliases.remove(&cap.0).is_some()
         };
-        if self.get_socket_cap_slot(sock_idx).is_none() && refs_zero {
-            Some(sock_idx)
+        let ready = if dec {
+            self.release_socket_slot_ref(sock_idx)
         } else {
-            None
-        }
+            let zero = if sock_idx < MAX_SOCKETS {
+                self.socket_slot_refs[sock_idx] == 0
+            } else {
+                self.socket_slot_refs_ext.get(sock_idx - MAX_SOCKETS).copied().unwrap_or(0) == 0
+            };
+            self.get_socket_cap_slot(sock_idx).is_none() && zero
+        };
+        ready.then_some(sock_idx)
     }
 
     pub(crate) fn effective_max_child_procs(&self) -> usize {

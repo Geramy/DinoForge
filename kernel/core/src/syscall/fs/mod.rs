@@ -18,8 +18,8 @@ mod zc_blk;
 
 pub(crate) use cache_flush::flush_path_for_external;
 pub(crate) use fs_io::{
-    clear_fs_mount, fs_is_mounted, fs_read_file, fs_read_file_range, fs_stat_file, set_fs_mount,
-    with_fs_blk, with_fs_mut, with_fs_ref,
+    clear_fs_mount, fs_extent_plan, fs_is_mounted, fs_read_file, fs_read_file_range, fs_stat_file,
+    set_fs_mount, with_fs_blk, with_fs_mut, with_fs_ref,
 };
 pub use fcntl_chmod::fcntl_fd;
 pub(crate) use fcntl_chmod::{handle_fs_chmod, handle_fs_fcntl};
@@ -39,11 +39,12 @@ pub use write_cache::clear_write_cache_for_test;
 pub use zc_blk::{
     ZC_BLK_RUNTIME, ZcBlkRuntime, ZcBlkRuntimeStats, init_nvme_zc_channel,
     init_virtio_blk_zc_channel, on_storage_zc_irq, register_zc_arch_ops,
-    reset_zc_blk_runtime_for_test, try_zc_fs_read_mapped_io, zc_blk_stats,
+    reset_zc_blk_runtime_for_test, test_zc_read_page_from_plan_for_arch,
+    try_zc_fs_read_mapped_io, zc_blk_stats,
 };
 pub(crate) use zc_blk::{
     read_chunk_for_sendfile, record_zc_vmo_read_hit, try_handle_blk_tx_cow_fault,
-    try_zc_demand_fault_map, try_zc_file_to_file, try_zc_read_vmo_page, zc_blk_io_active,
+    try_zc_demand_fault_map, try_zc_file_to_file, try_zc_read_page_from_plan, zc_blk_io_active,
 };
 
 use alloc::string::String;

@@ -280,19 +280,18 @@ impl<C: TaskContext> Scheduler<C> {
         self.task_at_mut(idx).pinned_core = Some(lease.core_id as u16);
         self.task_at_mut(idx).cpu_affinity_mask = 1u64 << lease.core_id;
 
-        // If another task was running on the newly leased core, force it off on next pick.
-        if let Some(other_idx) = self.current_per_cpu[lease.core_id] {
-            if other_idx != idx && self.task_at(other_idx).state == TaskState::Running {
-                let rr = self.alloc_rr_seq();
-                let other = self.task_at_mut(other_idx);
-                other.state = TaskState::Ready;
-                other.running_on_cpu = None;
-                other.quantum_ticks = other.base_quantum_ticks;
-                other.rr_order = rr;
-                self.current_per_cpu[lease.core_id] = None;
-            }
+        // Never evict or clear `current_per_cpu` for an actively Running task on `lease.core_id`;
+        // flagging `need_resched` lets that core switch off cleanly via `prepare_context_switch`
+        // (`is_task_eligible_on_cpu` rejects unleased tasks).
+        if let Some(other_idx) = self.current_per_cpu[lease.core_id]
+            && other_idx != idx
+            && self.task_at(other_idx).state != TaskState::Running
+            && !self.task_at(other_idx).switching_away
+        {
+            self.current_per_cpu[lease.core_id] = None;
         }
         self.need_resched[lease.core_id] = true;
+        self.refresh_cpu_summary(lease.core_id as u16);
         Ok(lease)
     }
 

@@ -1,16 +1,16 @@
 //! Demand-paged file mapping (`VmoMapFile`) with W^X enforcement and shared-RO dedup.
 
 use super::current_task_ids_and_mm;
+use super::file_prefault::prefault_single_file_page;
 use super::memfd::map_memfd_vmo;
 use super::unmap_ops::unmap_va_range;
 use crate::cap::CapObject;
-use crate::demand_elf::{DemandVma, PageBacking};
-use crate::mm::frame::{BitmapFrameAllocator, LockedFrameAllocator};
-use crate::state::{SYSCALL_STATE, SharedVmoKey, VMA_OP_MAPFILE};
+use crate::demand_elf::DemandVma;
+use crate::state::{SYSCALL_STATE, VMA_OP_MAPFILE};
 use crate::user_elf::{USER_VA_MAX, USER_VA_MIN};
 use alloc::string::String;
 use alloc::sync::Arc;
-use kernel_hal::{Arch, FrameAllocator, PageSize, PageTable, PlatformDevices, VirtAddr};
+use kernel_hal::{Arch, PlatformDevices};
 use runtime_abi::syscall::{CapId, CapRights, Errno, MAP_FIXED, PROT_R, PROT_W, PROT_X};
 
 /// `SyscallNr::VmoMapFile` (`a0 = file_handle`, `a1 = file_offset`, `a2 = len`, `a3 = prot_flags`,
@@ -220,166 +220,22 @@ pub(crate) fn handle_vmo_map_file<A: Arch, P: PlatformDevices>(
     // Multi-page mappings (> 1 page) stay 100% lazy demand-paged so 100+ MiB files map in O(1)
     // with zero upfront RAM/disk reads; single-page maps prefault immediately.
     if pages == 1 {
-        let page_flags = vma.to_page_flags();
-        let mut mm_g = proc_mm.as_ref().map(|m| m.lock());
-        let mut pt = A::active_page_table();
-        let mut alloc =
-            LockedFrameAllocator(unsafe { &*(alloc_ptr as *const BitmapFrameAllocator) });
-
-        let shared_key = if vma.is_shared_ro {
-            Some(SharedVmoKey {
-                file_path: name.clone(),
-                file_page_offset: file_offset,
-            })
-        } else {
-            None
-        };
-
-        if let Some(ref skey) = shared_key
-            && let Some(shared_pa) = st.shared_ro_vmos.retain(skey)
-        {
-            if pt
-                .map(
-                    VirtAddr::new(va_base),
-                    shared_pa,
-                    page_flags,
-                    PageSize::Base,
-                    &mut alloc,
-                )
-                .is_err()
-            {
-                let _ = st.shared_ro_vmos.release(skey);
-                if let Some(ref mut g) = mm_g {
-                    g.demand_aspace.remove_range(va_base, va_base + mapped_len);
-                } else {
-                    st.demand_aspace.remove_range(va_base, va_base + mapped_len);
-                }
-                return Errno::NoMem as isize;
-            }
-            if let Some(ref mut g) = mm_g {
-                g.shared_ro_vas.insert(va_base, skey.clone());
-            } else {
-                st.shared_ro_va_map.insert(va_base, skey.clone());
-            }
-            if page_flags.executable {
-                A::flush_icache_range(va_base, A::PAGE_SIZE);
-            }
-        } else {
-            let mut zc_pa: Option<kernel_hal::PhysAddr> = None;
-            if vma_file_size >= ps
-                && (file_offset & (ps - 1)) == 0
-                && crate::syscall::fs::zc_blk_io_active()
-                && let Ok(Some(pa)) = crate::syscall::fs::with_fs_ref(|fs_opt| match fs_opt {
-                    Some(fs) => crate::syscall::fs::try_zc_read_vmo_page::<A, _, _>(
-                        fs,
-                        &name,
-                        file_offset,
-                        VirtAddr::new(va_base),
-                        page_flags,
-                        &mut pt,
-                        &mut alloc,
-                        None,
-                    ),
-                    None => Ok(None),
-                })
-            {
-                crate::syscall::fs::record_zc_vmo_read_hit();
-                zc_pa = Some(pa);
-            }
-
-            let pa = if let Some(flipped_pa) = zc_pa {
-                flipped_pa
-            } else {
-                let Some(pa) = alloc.alloc_frame() else {
-                    if let Some(ref mut g) = mm_g {
-                        g.demand_aspace.remove_range(va_base, va_base + mapped_len);
-                    } else {
-                        st.demand_aspace.remove_range(va_base, va_base + mapped_len);
-                    }
-                    return Errno::NoMem as isize;
-                };
-                let frame_ptr = (hhdm + pa.as_u64()) as *mut u8;
-                unsafe { A::fast_zero(frame_ptr, A::PAGE_SIZE) };
-
-                if vma_file_size > 0 && dev_ptr != 0 {
-                    let want = (vma_file_size as usize).min(A::PAGE_SIZE);
-                    let dst_slice = unsafe { core::slice::from_raw_parts_mut(frame_ptr, want) };
-                    let read_ok = matches!(
-                        crate::syscall::fs::fs_read_file_range::<P>(
-                            dev_ptr,
-                            &name,
-                            file_offset as usize,
-                            dst_slice,
-                        ),
-                        Ok(got) if got >= want
-                    );
-                    if !read_ok {
-                        alloc.dealloc_frame(pa);
-                        if let Some(ref mut g) = mm_g {
-                            g.demand_aspace.remove_range(va_base, va_base + mapped_len);
-                        } else {
-                            st.demand_aspace.remove_range(va_base, va_base + mapped_len);
-                        }
-                        return Errno::Fault as isize;
-                    }
-                }
-
-                if pt
-                    .map(
-                        VirtAddr::new(va_base),
-                        pa,
-                        page_flags,
-                        PageSize::Base,
-                        &mut alloc,
-                    )
-                    .is_err()
-                {
-                    alloc.dealloc_frame(pa);
-                    if let Some(ref mut g) = mm_g {
-                        g.demand_aspace.remove_range(va_base, va_base + mapped_len);
-                    } else {
-                        st.demand_aspace.remove_range(va_base, va_base + mapped_len);
-                    }
-                    return Errno::NoMem as isize;
-                }
-                if page_flags.executable {
-                    A::flush_icache_range(va_base, A::PAGE_SIZE);
-                }
-                pa
-            };
-
-            if let Some(skey) = shared_key {
-                let (actual_pa, _) = st.shared_ro_vmos.insert_or_retain(skey.clone(), pa);
-                if actual_pa != pa {
-                    if pt.unmap(VirtAddr::new(va_base)).is_ok() {
-                        A::PageTable::flush_page_local(VirtAddr::new(va_base));
-                        let _ = pt.map(
-                            VirtAddr::new(va_base),
-                            actual_pa,
-                            page_flags,
-                            PageSize::Base,
-                            &mut alloc,
-                        );
-                        if page_flags.executable {
-                            A::flush_icache_range(va_base, A::PAGE_SIZE);
-                        }
-                    }
-                    alloc.dealloc_frame(pa);
-                }
-                if let Some(ref mut g) = mm_g {
-                    g.shared_ro_vas.insert(va_base, skey);
-                } else {
-                    st.shared_ro_va_map.insert(va_base, skey);
-                }
-            }
-        }
-        if let Some(ref mut g) = mm_g {
-            g.demand_aspace
-                .set_page_backing(va_base, PageBacking::Resident);
-        } else {
-            st.demand_aspace
-                .set_page_backing(va_base, PageBacking::Resident);
-        }
+        return prefault_single_file_page::<A, P>(
+            st,
+            proc_mm.as_ref(),
+            caller_pid,
+            caller_tid,
+            va_base,
+            mapped_len,
+            file_offset,
+            vma,
+            vma_file_size,
+            &name,
+            alloc_ptr,
+            dev_ptr,
+            hhdm,
+            placed_via_bump,
+        );
     }
 
     if placed_via_bump {

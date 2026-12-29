@@ -4538,3 +4538,147 @@ fn sleep_ns_zero_and_epoll_wait_rollback_never_steal_current_cpu_task() {
         .reset_with_topology(CoreTopology::new_for_cores(1, 0, 1, false));
     clear_runtime_test_pointers();
 }
+
+#[test]
+fn scm_rights_inet_socket_keeps_slot_alive_after_sender_close_and_rolls_back_on_error() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _h = Harness::new();
+
+    let mut pair = [0u32; 2];
+    assert_eq!(
+        sys(
+            SyscallNr::SocketPair,
+            AF_UNIX as u64,
+            SOCK_STREAM as u64,
+            0,
+            pair.as_mut_ptr() as u64,
+            0,
+            0,
+        ),
+        0
+    );
+
+    let inet = sys(
+        SyscallNr::NetSocket,
+        AF_INET as u64,
+        (SOCK_STREAM | SOCK_NONBLOCK) as u64,
+        0,
+        0,
+        0,
+        0,
+    );
+    assert!(inet > 0);
+
+    // 1. Error rollback (`[inet, 0xDEAD_BEEF]`): must fail BadCap without closing `inet`'s slot!
+    let bad_caps = [inet as u32, 0xDEAD_BEEF];
+    let bad_msg = SocketMsgDesc {
+        iov_ptr: 0,
+        iov_count: 0,
+        rights_caps_ptr: bad_caps.as_ptr() as u64,
+        rights_count: 2,
+        flags: 0,
+        _pad: 0,
+    };
+    assert_eq!(
+        sys(
+            SyscallNr::SocketSendMsg,
+            pair[0] as u64,
+            &bad_msg as *const SocketMsgDesc as u64,
+            0,
+            0,
+            0,
+            0,
+        ),
+        Errno::BadCap as isize
+    );
+    let mut name_buf = [0u8; 16];
+    let mut name_len = 16u32;
+    assert_eq!(
+        sys(
+            SyscallNr::SocketGetSockName,
+            inet as u64,
+            0,
+            name_buf.as_mut_ptr() as u64,
+            &mut name_len as *mut u32 as u64,
+            0,
+            0,
+        ),
+        0
+    );
+
+    // 2. Valid SCM_RIGHTS send of `inet`, then sender IMMEDIATELY closes `inet` before recv!
+    let mut tx_b = [0x41u8];
+    let iov_tx = TestIoVec {
+        base: tx_b.as_mut_ptr() as u64,
+        len: 1,
+    };
+    let good_caps = [inet as u32];
+    let tx_msg = SocketMsgDesc {
+        iov_ptr: &iov_tx as *const TestIoVec as u64,
+        iov_count: 1,
+        rights_caps_ptr: good_caps.as_ptr() as u64,
+        rights_count: 1,
+        flags: 0,
+        _pad: 0,
+    };
+    assert_eq!(
+        sys(
+            SyscallNr::SocketSendMsg,
+            pair[0] as u64,
+            &tx_msg as *const SocketMsgDesc as u64,
+            0,
+            0,
+            0,
+            0,
+        ),
+        1
+    );
+    assert_eq!(sys(SyscallNr::FsClose, inet as u64, 0, 0, 0, 0, 0), 0);
+
+    // Receiver dequeues `inet_rx`: retained socket slot MUST still be open and usable!
+    let mut rx_b = [0u8; 1];
+    let iov_rx = TestIoVec {
+        base: rx_b.as_mut_ptr() as u64,
+        len: 1,
+    };
+    let mut rx_caps = [0u32; 2];
+    let mut rx_msg = SocketMsgDesc {
+        iov_ptr: &iov_rx as *const TestIoVec as u64,
+        iov_count: 1,
+        rights_caps_ptr: rx_caps.as_mut_ptr() as u64,
+        rights_count: 2,
+        flags: 0,
+        _pad: 0,
+    };
+    assert_eq!(
+        sys(
+            SyscallNr::SocketRecvMsg,
+            pair[1] as u64,
+            &mut rx_msg as *mut SocketMsgDesc as u64,
+            0,
+            0,
+            0,
+            0,
+        ),
+        1
+    );
+    assert_eq!(rx_msg.rights_count, 1);
+    let inet_rx = rx_caps[0];
+    name_len = 16;
+    assert_eq!(
+        sys(
+            SyscallNr::SocketGetSockName,
+            inet_rx as u64,
+            0,
+            name_buf.as_mut_ptr() as u64,
+            &mut name_len as *mut u32 as u64,
+            0,
+            0,
+        ),
+        0
+    );
+
+    assert_eq!(sys(SyscallNr::FsClose, inet_rx as u64, 0, 0, 0, 0, 0), 0);
+    assert_eq!(sys(SyscallNr::FsClose, pair[0] as u64, 0, 0, 0, 0, 0), 0);
+    assert_eq!(sys(SyscallNr::FsClose, pair[1] as u64, 0, 0, 0, 0, 0), 0);
+}

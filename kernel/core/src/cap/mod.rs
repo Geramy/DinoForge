@@ -33,6 +33,7 @@ pub enum CapObject {
         path_kind: u32,
     },
     Socket {
+        slot_idx: u32,
         proto: u32, // 6 = TCP, 17 = UDP
         dst_ip: [u8; 4],
         dst_port: u16,

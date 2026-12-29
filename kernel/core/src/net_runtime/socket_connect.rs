@@ -83,6 +83,7 @@ pub(crate) fn handle_net_socket<A: Arch, P: PlatformDevices>(
     };
     let _ = st.sockets.set_nonblocking(slot_idx, (flags & SOCK_NONBLOCK) != 0);
     let obj = CapObject::Socket {
+        slot_idx: slot_idx as u32,
         proto,
         dst_ip: [0; 4],
         dst_port: 0,

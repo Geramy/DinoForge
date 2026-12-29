@@ -7,6 +7,46 @@ use runtime_abi::syscall::{
 };
 use runtime_loom_gfx::{DirectScanoutChip, HardwareSurface, LoomDesktopEngine};
 
+/// Exposed for integration tests verifying scatter-gather vs contiguous `VmoPinDma` classification.
+pub fn test_vmo_backing_linear_ok(
+    backing: &crate::state::VmoBacking,
+    buf_virt: u64,
+    hhdm: u64,
+    need_bytes: usize,
+) -> bool {
+    vmo_backing_linear_ok(backing, buf_virt, hhdm, need_bytes)
+}
+
+#[inline]
+pub(super) fn vmo_backing_linear_ok(
+    backing: &crate::state::VmoBacking,
+    buf_virt: u64,
+    hhdm: u64,
+    need_bytes: usize,
+) -> bool {
+    if (backing.size_bytes as usize) < need_bytes {
+        return false;
+    }
+    let needed_pages = need_bytes.div_ceil(backing.page_size.max(1));
+    if let Some(contig_pa) = backing.contiguous_phys
+        && buf_virt == hhdm.wrapping_add(contig_pa.as_u64())
+        && (backing.contig_page_count >= needed_pages
+            || (backing.contig_page_count == 0
+                && backing.is_physically_contiguous()
+                && backing.pages.len() >= needed_pages))
+    {
+        return true;
+    }
+    backing.is_physically_contiguous()
+        && backing.pages.len() >= needed_pages
+        && backing
+            .pages
+            .first()
+            .copied()
+            .flatten()
+            .is_some_and(|p0| buf_virt == hhdm.wrapping_add(p0.as_u64()))
+}
+
 #[inline]
 fn layer_is_linear_writable(
     st: &crate::state::ActiveSyscallState,
@@ -31,11 +71,7 @@ fn layer_is_linear_writable(
     if let Some(key) = lookup_key
         && let Some(backing) = st.vmo_store.get(&key)
     {
-        let contiguous_ok = backing.is_physically_contiguous()
-            || (backing.contiguous_phys.is_some() && backing.contig_page_count == 0);
-        if !contiguous_ok || (backing.size_bytes as usize) < need_bytes {
-            return false;
-        }
+        return vmo_backing_linear_ok(backing, layer.buf_virt, st.hhdm_offset, need_bytes);
     }
     true
 }

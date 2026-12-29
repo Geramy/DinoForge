@@ -59,7 +59,8 @@ pub use test_support::{
     test_init_rocjitsu_accel, test_pop_socket_rx, test_reclaim_all_dma_staging,
     test_register_demand_vma, test_reset_consent_queue, test_reset_net_for_irq, test_sandbox_for,
     test_seed_fs_file, test_seed_mock_security_engine, test_seed_vpp_route, test_set_topology,
-    test_syscall_state_unlocked, test_topo_counts, test_vmo_page_count,
+    test_shared_ro_insert_or_retain, test_shared_ro_release, test_syscall_state_unlocked,
+    test_topo_counts, test_vmo_page_count,
 };
 
 use crate::cap::{CapTable, ChannelTable};

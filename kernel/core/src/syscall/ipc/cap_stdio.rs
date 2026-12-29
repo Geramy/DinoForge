@@ -83,6 +83,9 @@ pub(crate) fn retain_cap_object(obj: &CapObject) {
         CapObject::PtySlave { pty_id } => {
             let _ = PTY_TABLE.lock().retain_end(pty_id, false);
         }
+        CapObject::Socket { slot_idx, .. } => {
+            SYSCALL_STATE.lock().retain_socket_slot_ref(slot_idx as usize);
+        }
         CapObject::Memfd { vmo_key, .. } => {
             SYSCALL_STATE.lock().retain_memfd_ref(vmo_key);
         }
@@ -122,6 +125,12 @@ pub(crate) fn release_cap_object(obj: &CapObject) {
         CapObject::PtySlave { pty_id } => {
             let _ = PTY_TABLE.lock().close_end(pty_id, false);
             notify_epoll_pty_ready(pty_id);
+        }
+        CapObject::Socket { slot_idx, .. } => {
+            let close_sock = SYSCALL_STATE.lock().release_socket_slot_ref(slot_idx as usize);
+            if close_sock {
+                close_inet_socket(slot_idx as usize);
+            }
         }
         CapObject::Memfd { vmo_key, .. } => {
             SYSCALL_STATE.lock().release_memfd_ref(vmo_key);

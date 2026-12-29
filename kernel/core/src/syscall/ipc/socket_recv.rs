@@ -169,7 +169,16 @@ pub(crate) fn handle_socket_recvmsg<A: Arch>(a0: u64, a1: u64, a2: u64) -> isize
             let delivered = rights.len().min(max_rights_out);
             let mut installed_caps: Vec<u32> = Vec::with_capacity(delivered);
             for (obj, r) in rights.drain(..delivered) {
-                let cid_opt = SYSCALL_STATE.lock().caps.insert_with_flags(obj, r, 0);
+                let cid_opt = {
+                    let mut st = SYSCALL_STATE.lock();
+                    let cid_opt = st.caps.insert_with_flags(obj, r, 0);
+                    if let Some(new_cid) = cid_opt
+                        && let CapObject::Socket { slot_idx, .. } = obj
+                    {
+                        st.link_socket_alias(slot_idx as usize, new_cid);
+                    }
+                    cid_opt
+                };
                 if let Some(new_cid) = cid_opt {
                     register_cap_for_pid(recv_pid, new_cid, obj, r, 0);
                     installed_caps.push(new_cid.0);

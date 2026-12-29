@@ -194,6 +194,7 @@ pub fn ap_scheduler_loop<A: Arch>(cpu_id: usize) -> ! {
 /// First-run kernel-to-user trampoline entered via `A::Context::new_kernel_thread` for tasks
 /// created by `TaskSpawnEx` and `ThreadCreate`.
 pub(crate) fn user_thread_trampoline<A: Arch>(slot_idx: usize) -> ! {
+    let saved_irqs = A::save_and_disable_irqs();
     let cpu_id = (A::cpu_id().0 as usize % MAX_CORES) as u16;
     let (entry_va, stack_top, tls, arg, is_thread, mm_opt, wake_other) = {
         let mut sched = SCHEDULER.lock();
@@ -208,7 +209,6 @@ pub(crate) fn user_thread_trampoline<A: Arch>(slot_idx: usize) -> ! {
     {
         pt.activate();
     }
-    let saved_irqs = A::save_and_disable_irqs();
     CPU_IN_SCHED_USER_THREAD[cpu_id as usize].store(true, Ordering::Release);
     A::set_user_tls(tls);
     set_cpu_thread_launch(cpu_id as usize, is_thread, arg);
