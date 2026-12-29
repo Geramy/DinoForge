@@ -1,0 +1,29 @@
+[package]
+name = "dinoforge-switch1-stage1"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Bare-metal AArch64 Stage-1 DinoBoot bootloader (0x8008_0000) for Nintendo Switch 1 (Tegra X1 T210/T210B01)"
+
+[workspace]
+
+[[bin]]
+name = "dinoforge-switch1-stage1"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+boot-stage-core = { path = "../../../stage-core" }
+boot-board-tegra210-switch1 = { path = ".." }
+runtime-abi = { path = "../../../../runtime/abi" }
+kernel-driver-kit = { path = "../../../../kernel/driver-kit" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

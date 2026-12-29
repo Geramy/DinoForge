@@ -14,6 +14,10 @@ use kernel_hal::crc32c_sw;
 pub const SWITCH1_PAYLOAD_MAGIC: [u8; 8] = *b"DFSW1PL\0";
 pub const SWITCH1_PAYLOAD_VERSION: u32 = 1;
 pub const SWITCH1_HEADER_TOTAL_SIZE: usize = 64;
+/// Tegra X1 IRAM span from `0x4001_0000` to `0x4004_0000` (192 KiB).
+pub const TEGRA_IRAM_SPAN_BYTES: usize = 196_608;
+/// Maximum allowed Switch 1 BPMP Stage-0 payload size (126 KiB, leaving headroom for IRAM stack).
+pub const MAX_SWITCH1_PAYLOAD_BYTES: usize = 126 * 1024;
 /// ARMv4T unconditional branch `b +0x40` from offset `0x00` (`PC = 0x08`, `offset = (0x40 - 0x08) / 4 = 14 = 0x0E`).
 pub const ARMV4T_BRANCH_OVER_HEADER: u32 = 0xEA00_000E;
 
@@ -286,6 +290,50 @@ pub fn build_switch1_payload(cfg: &Switch1PayloadConfig<'_>) -> Result<Vec<u8>, 
     Ok(image)
 }
 
+/// Validates a compiled bare-metal ARMv4T BPMP Stage-0 flat binary (`<= MAX_SWITCH1_PAYLOAD_BYTES`)
+/// and stamps `total_size` and `payload_crc32` into its 64-byte `DFSW1PL\0` header.
+pub fn stamp_compiled_bpmp_payload(
+    raw_bin: &mut [u8],
+    cfg: &Switch1PayloadConfig<'_>,
+) -> Result<Switch1PayloadHeader, &'static str> {
+    if raw_bin.len() < SWITCH1_HEADER_TOTAL_SIZE + 4 {
+        return Err("compiled Switch1 BPMP payload truncated");
+    }
+    if raw_bin.len() > MAX_SWITCH1_PAYLOAD_BYTES || MAX_SWITCH1_PAYLOAD_BYTES > TEGRA_IRAM_SPAN_BYTES {
+        return Err("compiled Switch1 BPMP payload exceeds 126 KiB IRAM limit");
+    }
+    if cfg.iram_entry == 0 || (cfg.iram_entry & 0x3) != 0 {
+        return Err("invalid BPMP IRAM entry alignment");
+    }
+    if cfg.ccplex_entry_phys == 0 || (cfg.ccplex_entry_phys & 0x3) != 0 {
+        return Err("invalid CCPLEX AArch64 entry alignment");
+    }
+    if raw_bin[0..4] != ARMV4T_BRANCH_OVER_HEADER.to_le_bytes() {
+        return Err("compiled Switch1 BPMP payload missing ARMv4T branch header");
+    }
+    if raw_bin[4..12] != SWITCH1_PAYLOAD_MAGIC {
+        return Err("compiled Switch1 BPMP payload missing DFSW1PL magic");
+    }
+    let crc = crc32c_sw(&raw_bin[SWITCH1_HEADER_TOTAL_SIZE..]);
+    let hdr = Switch1PayloadHeader {
+        magic: SWITCH1_PAYLOAD_MAGIC,
+        version: SWITCH1_PAYLOAD_VERSION,
+        flags: cfg.flags | PAYLOAD_FLAG_STAGE1_AARCH64,
+        iram_entry: cfg.iram_entry,
+        iram_stack_top: cfg.iram_stack_top,
+        ccplex_entry_phys: cfg.ccplex_entry_phys,
+        stage1_offset: 0,
+        stage1_size: 0,
+        fdt_offset: 0,
+        fdt_size: 0,
+        payload_crc32: crc,
+        total_size: raw_bin.len() as u32,
+        reserved: [0, 0],
+    };
+    raw_bin[4..64].copy_from_slice(&hdr.to_le_bytes());
+    Ok(hdr)
+}
+
 /// Parses and validates a `dinoforge-switch1-payload.bin` image, returning `(header, stage1, fdt)`.
 pub fn parse_switch1_payload(
     bytes: &[u8],
@@ -306,14 +354,18 @@ pub fn parse_switch1_payload(
         return Err("Switch1 payload CRC32 mismatch");
     }
 
-    let s1_start = hdr.stage1_offset as usize;
-    let s1_end = s1_start
-        .checked_add(hdr.stage1_size as usize)
-        .ok_or("Switch1 payload stage1 bounds overflow")?;
-    if s1_start < SWITCH1_HEADER_TOTAL_SIZE || s1_end > hdr.total_size as usize {
-        return Err("Switch1 payload stage1 out of bounds");
-    }
-    let stage1 = &bytes[s1_start..s1_end];
+    let (stage1, s1_end) = if hdr.stage1_size == 0 {
+        (&bytes[SWITCH1_HEADER_TOTAL_SIZE..SWITCH1_HEADER_TOTAL_SIZE], SWITCH1_HEADER_TOTAL_SIZE)
+    } else {
+        let s1_start = hdr.stage1_offset as usize;
+        let s1_end = s1_start
+            .checked_add(hdr.stage1_size as usize)
+            .ok_or("Switch1 payload stage1 bounds overflow")?;
+        if s1_start < SWITCH1_HEADER_TOTAL_SIZE || s1_end > hdr.total_size as usize {
+            return Err("Switch1 payload stage1 out of bounds");
+        }
+        (&bytes[s1_start..s1_end], s1_end)
+    };
 
     let fdt = if hdr.fdt_size > 0 {
         let f_start = hdr.fdt_offset as usize;

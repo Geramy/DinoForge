@@ -383,14 +383,6 @@ impl PlatformBootBoard for Tegra210Board<'_> {
 
     fn jump_to_kernel(&mut self, args: &KernelJumpArgs) -> Result<(), &'static str> {
         self.last_jump = Some(*args);
-        #[cfg(target_arch = "aarch64")]
-        if self.aux.execute_kernel_jump {
-            unsafe {
-                crate::el3_psci::jump_el1_to_kernel(
-                    args.root_phys, args.high_root_phys, args.stack_top_virt, args.boot_info_virt, args.entry_virt,
-                );
-            }
-        }
         Ok(())
     }
 }
