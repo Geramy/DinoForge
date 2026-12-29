@@ -159,13 +159,6 @@ fn sign_sha384(dir: &Path, key_file: &str, payload: &[u8]) -> Vec<u8> {
 }
 
 fn setup_ephemeral_pki(dir: &Path) -> (PkiVerifier, ValidityClock) {
-    let clock = ValidityClock::UnixTime(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
-    );
-
     let root_ext = "\
 basicConstraints = critical,CA:TRUE
 keyUsage = critical,keyCertSign,cRLSign
@@ -240,6 +233,13 @@ subjectKeyIdentifier = hash
         "0x24",
     );
 
+    let clock = ValidityClock::UnixTime(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .saturating_add(5),
+    );
     let root_cert =
         X509Certificate::from_pem_or_der(&fs::read(dir.join("root.crt")).unwrap()).unwrap();
     let mut verifier = PkiVerifier::with_custom_root(root_cert, clock).unwrap();
