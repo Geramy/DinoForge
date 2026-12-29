@@ -58,18 +58,31 @@ fn generates_switch1_boot_cfg_and_ram_profiles_and_compiles_with_boot_stage_core
     assert!(boot_lib.contains("BootStorageKind::Sdmmc"));
 
     // Verify generated `boot_cfg` crate compiles cleanly against `boot-stage-core` with `-D warnings`!
-    let cargo_check = Command::new("cargo")
-        .args([
-            "check",
-            "--offline",
+    let manifest_arg = generated.boot_cfg_dir.join("Cargo.toml");
+    let target_arg = tmp.join("check-target");
+    let run_check = |offline: bool| {
+        let mut cmd = Command::new("cargo");
+        cmd.arg("check");
+        if offline {
+            cmd.arg("--offline");
+        }
+        cmd.args([
             "--manifest-path",
-            generated.boot_cfg_dir.join("Cargo.toml").to_str().unwrap(),
+            manifest_arg.to_str().unwrap(),
             "--target-dir",
-            tmp.join("check-target").to_str().unwrap(),
+            target_arg.to_str().unwrap(),
         ])
         .env("RUSTFLAGS", "-D warnings")
         .output()
-        .unwrap();
+        .unwrap()
+    };
+    let mut cargo_check = run_check(true);
+    if !cargo_check.status.success() {
+        let stderr = String::from_utf8_lossy(&cargo_check.stderr);
+        if stderr.contains("offline mode") || stderr.contains("no matching package named") {
+            cargo_check = run_check(false);
+        }
+    }
     assert!(
         cargo_check.status.success(),
         "generated boot_cfg failed cargo check:\n{}",

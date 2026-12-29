@@ -11,7 +11,7 @@ use kernel_crypto_pki::{
 };
 
 fn repo_certs_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../config/certs")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/certs")
 }
 
 fn temp_dir(tag: &str) -> PathBuf {

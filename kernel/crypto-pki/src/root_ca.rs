@@ -6,7 +6,7 @@ use crate::x509::{DINOFORGE_ROOT_CA_CN, ValidityClock, X509Certificate};
 /// Public PEM of the pinned `DinoForgeOS Root CA` (`config/certs/dinoforge-root-ca.crt`).
 /// Contains ONLY the public X.509 certificate — NEVER any private key material.
 pub const PINNED_ROOT_CA_PEM: &str =
-    include_str!("../../../../config/certs/dinoforge-root-ca.crt");
+    include_str!("../../../config/certs/dinoforge-root-ca.crt");
 
 /// Pinned SHA-256 fingerprint of the DER-encoded `DinoForgeOS Root CA` certificate:
 /// `A3:1D:F6:84:4C:75:E4:19:87:9A:98:B7:78:02:80:74:06:84:12:D8:70:D6:4A:64:2D:1B:0B:38:93:76:FC:69`.

@@ -1385,7 +1385,7 @@ fn kernel_tier1_p384_x509_verification_crl_and_tamper_rejection() {
     }
 
     // 7. Pinned repo Root CA + Tier-1 Driver CA acceptance check
-    let repo_certs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../config/certs");
+    let repo_certs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/certs");
     let repo_t1 = X509Certificate::from_pem_or_der(
         &std::fs::read(repo_certs.join("dinoforge-tier1-driver-ca.crt")).unwrap(),
     )
