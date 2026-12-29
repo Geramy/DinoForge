@@ -43,11 +43,11 @@ jobs:
             echo "::error::Inline #[cfg(test)] found inside src/ (move unit tests to tests/)"
             failed=1
           fi
-          if grep -rn 'target_arch' kernel/core/src/ kernel/net/src/ kernel/fs/ kernel/driver-kit/src/ kernel/crypto-pki/src/ drivers/ runtime/loom-gfx/src/ --include='*.rs' | grep -v '^[[:space:]]*//'; then
+          if grep -rn 'target_arch' kernel/core/src/ kernel/net/src/ kernel/fs/ kernel/driver-kit/src/ kernel/crypto-pki/src/ drivers/ runtime/loom-gfx/src/ --include='*.rs' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
             echo "::error::target_arch leaked into arch-neutral crate src/"
             failed=1
           fi
-          if grep -rnE '(^|[^a-zA-Z0-9_])dyn[[:space:]]+' kernel/ drivers/ runtime/loom-gfx/ --include='*.rs' | grep '/src/' | grep -v '^[[:space:]]*//'; then
+          if grep -rnE '(^|[^a-zA-Z0-9_])dyn[[:space:]]+' kernel/ drivers/ runtime/loom-gfx/ --include='*.rs' | grep '/src/' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
             echo "::error::Forbidden dyn dispatch found on kernel/driver/loom-gfx src/ path"
             failed=1
           fi
