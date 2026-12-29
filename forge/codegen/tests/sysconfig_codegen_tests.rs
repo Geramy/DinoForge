@@ -204,6 +204,10 @@ fn checked_in_config_sysconfig_defaults_match_codegen_output() {
     let droot = dinoforge_root();
     let oroot = outer_repo_root();
     let sysconfig_dir = oroot.join("config/sysconfig");
+    if !sysconfig_dir.is_dir() {
+        // Standalone DinoForge checkout (outside DinoForgeOS superproject).
+        return;
+    }
 
     let profiles = [
         "qemu-x86_64.toml",

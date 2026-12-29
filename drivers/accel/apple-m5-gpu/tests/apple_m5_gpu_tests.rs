@@ -285,6 +285,14 @@ fn mock_asc_full_bidirectional_rtkit_v12_boot_and_poll_stamp_no_deadlock() {
     }
     assert_ne!(observed_init_phys.load(Ordering::Acquire), 0);
 
+    // Simulate real ASC hardware FIFO pop after `init_hardware()` consumed the final
+    // `IOP_PWR_ACK` message so `poll_stamp()` waits for the new `agx_stamp_complete`
+    // rather than racing a stale `I2A_CONTROL == 0` against `send_i2a` writes.
+    unsafe {
+        core::ptr::write_volatile((mbox_va + MBOX_I2A_CONTROL) as *mut u32, MBOX_I2A_EMPTY);
+    }
+    fence(Ordering::SeqCst);
+
     // Now submit a real CDM compute dispatch and verify `poll_stamp()` genuinely completes
     // via incoming `MBOX_I2A_RECV0`/`MBOX_I2A_CONTROL` (zero deadlock!) and stamps DMA memory!
     let pkt = gpu
