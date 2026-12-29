@@ -163,11 +163,13 @@ impl Sdmmc1 {
         self.cmd(op, arg, 0x3A, true)?; // CMD17 / CMD18 (with Auto-CMD12)
         for _ in 0..count {
             self.wait_int(INT_BRR, "SD BRR error")?;
+            // Acknowledge this block before draining it: the controller can raise
+            // the next BRR on the final data read of a multi-block transfer.
+            mmio_write32(self.base + SDHCI_INT_STATUS, INT_BRR);
             for _ in 0..128usize {
                 mmio_write32(dst, mmio_read32(self.base + SDHCI_DATA_PORT));
                 dst = dst.wrapping_add(4);
             }
-            mmio_write32(self.base + SDHCI_INT_STATUS, INT_BRR);
         }
         self.wait_int(INT_XFER_DONE, "SD xfer error")?;
         mmio_write32(self.base + SDHCI_INT_STATUS, INT_CMD_DONE | INT_BRR | INT_XFER_DONE);
