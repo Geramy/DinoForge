@@ -10,6 +10,7 @@ use kernel_hal::{BlockDevice, DmaCoherency, HalError, VirtAddr};
 
 static LAST_CLEANED_VA: AtomicU64 = AtomicU64::new(0);
 static LAST_INVALIDATED_VA: AtomicU64 = AtomicU64::new(0);
+static COHERENCY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct TrackingCoherency;
 impl DmaCoherency for TrackingCoherency {
@@ -56,6 +57,7 @@ fn make_mock_virtio(
 
 #[test]
 fn descriptor_slot_rotation_and_flush_chain_work() {
+    let _guard = COHERENCY_LOCK.lock().unwrap();
     let (hw, desc, avail, used, _notify, io_buf) = make_mock_virtio(true, false);
     let desc_ptr = desc.as_ptr() as usize;
     let avail_ptr = avail.as_ptr() as usize;
@@ -170,6 +172,7 @@ fn dma_bounce_buffer_hook_points_to_real_io_buffer() {
 
 #[test]
 fn multi_sector_32k_batches_into_single_virtio_doorbell() {
+    let _guard = COHERENCY_LOCK.lock().unwrap();
     let (hw, desc, avail, used, _notify, io_buf) = make_mock_virtio(true, false);
     let mut frames = vec![vec![0u8; 4096]; 8];
     let phys: Vec<u64> = frames.iter_mut().map(|f| f.as_mut_ptr() as u64).collect();
