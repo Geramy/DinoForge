@@ -1,7 +1,7 @@
 //! Bare-metal AArch64 Stage-1 DinoBoot bootloader for Nintendo Switch 1 (`T210` / `T210B01`).
 //!
 //! Executes on CCPLEX Cortex-A57 Core 0 at `0x8008_0000` (or QEMU `virt` for diagnostic/ramdisk
-//! verification), brings up Tegra X1 silicon (`CAR`/`PMC`/`MAX77620`/`EMC`/`MC`/`SDMMC1`/`DC0`+`DSI`
+//! verification), attaches to BPMP-initialized DRAM and brings up Stage-1 devices (`SDMMC1`/`DC0`+`DSI`
 //! /`GICv2`), runs `BootStageCore` to load and Tier-0-verify `/EFI/DINOFORGE/KERNEL.ELF`, builds
 //! 4-level AArch64 HHDM page tables, and transfers control via `handoff::jump_to_kernel`.
 
@@ -25,6 +25,7 @@ use boot_stage_core::config::{
 };
 use boot_stage_core::core::{BootStageCore, BootStageOutcome};
 use boot_stage_core::fdt::FdtView;
+use boot_stage_core::pki_verify::BootVerifyStatus;
 use core::arch::asm;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -132,7 +133,7 @@ fn probe_platform(fdt: Option<FdtView<'_>>) -> (PlatformKind, u64, u8) {
 }
 
 fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
-    early_log("[DINOBOOT-STAGE1] platform=tegra210 bringing up CAR/PMC/PMIC/EMC/SDMMC1/DC0/GICv2\n");
+    early_log("[DINOBOOT-STAGE1] platform=tegra210 attaching to BPMP DRAM; starting SDMMC1/DC0/GICv2\n");
 
     let aux = TegraAuxMmio {
         flow_base: TEGRA_FLOW_BASE,
@@ -151,8 +152,8 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
     };
 
     let mut board = Tegra210Board::new(&SWITCH1_BOOT_CONFIG, aux);
-    if let Err(err) = board.bringup_silicon() {
-        early_log("[DINOBOOT-STAGE1] FATAL: silicon bringup failed: ");
+    if let Err(err) = board.attach_initialized_silicon() {
+        early_log("[DINOBOOT-STAGE1] FATAL: silicon attach failed: ");
         early_log(err);
         early_log("\n");
         halt_cpu();
@@ -161,7 +162,14 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
     let mut core = BootStageCore::new(board);
     match core.boot() {
         Ok(BootStageOutcome::JumpedToKernel(summary)) => {
-            early_log("[DINOBOOT-STAGE1] Tier-0 verified & HHDM mapped -> executing AArch64 kernel handoff\n");
+            match summary.verify_outcome.status {
+                BootVerifyStatus::Verified => early_log(
+                    "[DINOBOOT-STAGE1] Tier-0 verified & HHDM mapped -> executing AArch64 kernel handoff\n",
+                ),
+                BootVerifyStatus::UnlockedDev => early_log(
+                    "[DINOBOOT-STAGE1] UnlockedDev (UNVERIFIED) & HHDM mapped -> executing AArch64 kernel handoff\n",
+                ),
+            }
             unsafe { handoff::jump_to_kernel(&summary.jump_args) }
         }
         Ok(BootStageOutcome::ChainloadedRecovery) => {

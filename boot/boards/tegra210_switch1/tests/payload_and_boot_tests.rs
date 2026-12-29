@@ -3,6 +3,7 @@ use boot_board_tegra210_switch1::{
     SWITCH1_HEADER_TOTAL_SIZE, SWITCH1_PAYLOAD_MAGIC, Switch1PayloadConfig, Tegra210Board,
     TegraAuxMmio, build_switch1_payload, parse_switch1_payload,
 };
+use boot_board_tegra210_switch1::bpmp_payload::stamp_compiled_bpmp_payload;
 use boot_stage_core::config::{
     BootDisplayConfig, BootMemoryTrainingConfig, BootPmicConfig, BootStageConfig,
     BootStorageConfig, BootStorageKind, DramType, DramVendor, RamProfile, RegWrite32, SocRevision,
@@ -207,6 +208,21 @@ fn switch1_bpmp_armv4t_payload_build_and_validate() {
     let mut corrupt = bin.clone();
     corrupt[SWITCH1_HEADER_TOTAL_SIZE + 8] ^= 0xFF;
     assert!(parse_switch1_payload(&corrupt).is_err());
+
+    // The old release embedded a multi-megabyte Stage-1 inside its IRAM image.
+    let old_stage1 = vec![0u8; 7_483_591];
+    let oversized = Switch1PayloadConfig { stage1_aarch64: &old_stage1, fdt_blob: None, ..cfg };
+    assert_eq!(build_switch1_payload(&oversized).unwrap_err(), "Switch1 BPMP payload exceeds 126 KiB IRAM limit");
+    let mut oversized_compiled = vec![0u8; 126 * 1024 + 1];
+    assert_eq!(stamp_compiled_bpmp_payload(&mut oversized_compiled, &cfg).unwrap_err(), "Switch1 BPMP payload exceeds 126 KiB IRAM limit");
+
+    // The byte ceiling alone is insufficient when a caller chooses a later IRAM entry.
+    let near_stack = Switch1PayloadConfig { iram_entry: 0x4003_DF00, ..cfg };
+    assert_eq!(build_switch1_payload(&near_stack).unwrap_err(), "Switch1 BPMP payload overlaps IRAM end or reserved stack");
+    let mut compiled = bin.clone();
+    assert_eq!(stamp_compiled_bpmp_payload(&mut compiled, &near_stack).unwrap_err(), "Switch1 BPMP payload overlaps IRAM end or reserved stack");
+    let outside_iram = Switch1PayloadConfig { iram_entry: 0x4000_FFFC, ..cfg };
+    assert_eq!(stamp_compiled_bpmp_payload(&mut compiled, &outside_iram).unwrap_err(), "Switch1 BPMP entry is outside usable IRAM payload region");
 }
 
 #[test]
@@ -291,7 +307,7 @@ fn end_to_end_tegra210_boot_stage_core_pipeline() {
     aux.pool_bytes = pool.len();
 
     let mut board = Tegra210Board::new(&cfg, aux).with_storage_image(&disk);
-    let report = board.bringup_silicon().unwrap();
+    let report = board.attach_initialized_silicon().unwrap();
     assert_eq!(report.soc_rev, SocRevision::T210);
     assert!(report.sdmmc_ready);
     assert_eq!(report.framebuffer.unwrap().width, 1280);

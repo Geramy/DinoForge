@@ -22,7 +22,7 @@ global_asm!(
     ".global _start",
     "_start:",
     "    msr daifset, #0xf",
-    "    mov x19, x0",                     // Preserve fdt_ptr across EL transitions
+    "    mov x19, x0",                     // Preserve QEMU FDT pointer across EL transitions
     "    mrs x0, CurrentEL",
     "    and x0, x0, #0xC",
     "    cmp x0, #0xC",
@@ -32,6 +32,7 @@ global_asm!(
     "    b .L_el1_entry",
     // --- EL3 -> EL2h drop (Cortex-A57 reset vector after BPMP release) ---
     ".L_from_el3:",
+    "    mov x19, xzr",                   // BPMP reset vector does not supply a valid FDT in x0
     "    mrs x1, cntfrq_el0",
     "    cbnz x1, .L_cntfrq_ok",
     "    movz x1, #0xF800",                // 19,200,000 Hz = 0x0124_F800 (Tegra210 OSC)

@@ -11,6 +11,7 @@ use crate::devices::regs::{UART_LSR, UART_LSR_THRE, UART_THR_RBR};
 use crate::devices::sdmmc::TegraSdmmc1;
 use crate::el3_psci::Gicv2Init;
 use crate::sysconfig_handoff::stage_sysconfig_handoff;
+mod memory_map;
 use boot_stage_core::board::{
     BoardMemoryRegion, BootFileId, KernelJumpArgs, PhysSlice, PlatformBootBoard,
 };
@@ -22,7 +23,7 @@ use boot_stage_core::paging::{PageTableBuilder, PageTableDialect};
 use boot_stage_core::pki_verify::BootVerifyOutcome;
 use boot_stage_core::ramdisk::{SliceBlockSource, find_esp_partition};
 use kernel_driver_kit::mmio::MmioRegion;
-use runtime_abi::{EarlyUartKind, FirmwareTableKind, FramebufferInfo, MemoryKind, PixelFormat};
+use runtime_abi::{EarlyUartKind, FirmwareTableKind, FramebufferInfo, PixelFormat};
 
 /// Auxiliary platform addresses & execution controls supplied by FDT / bare-metal entry / tests.
 #[derive(Debug, Clone, Copy)]
@@ -53,7 +54,7 @@ impl TegraAuxMmio {
     }
 }
 
-/// Summary captured after `Tegra210Board::bringup_silicon`.
+/// Summary captured after Stage-1 attaches to the BPMP-initialized SoC.
 #[derive(Debug, Clone, Copy)]
 pub struct TegraBringupReport {
     pub soc_rev: SocRevision,
@@ -161,8 +162,9 @@ impl<'a> Tegra210Board<'a> {
         self.log_bytes
     }
 
-    /// Runs Tegra X1 silicon bring-up strictly from `self.cfg` (`BootStageConfig` + `RamProfile`).
-    pub fn bringup_silicon(&mut self) -> Result<TegraBringupReport, &'static str> {
+    /// Attaches Stage-1 to BPMP Stage-0's live silicon state. Stage-1 executes in DRAM:
+    /// clock/reset, PMIC rail, and MC/EMC timing programming belong to Stage-0 only.
+    pub fn attach_initialized_silicon(&mut self) -> Result<TegraBringupReport, &'static str> {
         let car_mmio = CarPmcMmioConfig::from_boot_config(
             self.cfg,
             self.aux.flow_base,
@@ -173,15 +175,15 @@ impl<'a> Tegra210Board<'a> {
         let mut car_pmc = CarPmcController::new(car_mmio);
         self.soc_rev = car_pmc.soc_rev();
         self.strap_id = car_pmc.strap_id();
-        car_pmc.enable_peripheral_clocks();
 
-        let mut pmic = Max77620Pmic::from_config(self.cfg);
-        let pmic_state = pmic.bringup_rails(&self.cfg.pmic)?;
-
-        let mut emc_mc = EmcMcController::from_config(self.cfg);
-        let dram = emc_mc.init_from_config(self.cfg, self.strap_id, self.soc_rev)?;
+        let emc_mc = EmcMcController::from_config(self.cfg);
+        let dram = emc_mc.describe_initialized_dram(self.cfg, self.strap_id, self.soc_rev)?;
         self.dram_base = dram.dram_base;
         self.dram_size_bytes = dram.dram_size_bytes;
+
+        if self.cfg.display.enabled {
+            car_pmc.enable_stage1_display_clocks()?;
+        }
 
         let sdmmc_ready = if self.cfg.storage.kind == BootStorageKind::Sdmmc {
             self.sdmmc.init_card(&self.cfg.storage)?;
@@ -210,7 +212,7 @@ impl<'a> Tegra210Board<'a> {
         let report = TegraBringupReport {
             soc_rev: self.soc_rev,
             strap_id: self.strap_id,
-            pmic: pmic_state,
+            pmic: Max77620Pmic::from_config(self.cfg).state(),
             dram,
             sdmmc_ready,
             framebuffer: fb,
@@ -344,28 +346,7 @@ impl PlatformBootBoard for Tegra210Board<'_> {
     }
 
     fn memory_map_snapshot(&mut self, out: &mut [BoardMemoryRegion]) -> Result<usize, &'static str> {
-        let (mut idx, push) = (0usize, |out: &mut [BoardMemoryRegion], i: &mut usize, base, len, kind, usable, ram, mmio| {
-            if *i < out.len() {
-                out[*i] = BoardMemoryRegion { base, len, kind, is_usable_ram: usable, is_ram_backed: ram, is_mmio: mmio };
-                *i += 1;
-            }
-        });
-        if self.dram_size_bytes > 0 {
-            push(out, &mut idx, self.dram_base, self.dram_size_bytes, MemoryKind::Usable, true, true, false);
-        }
-        if let Some(fb) = self.framebuffer {
-            push(out, &mut idx, fb.phys_base, fb.size_bytes.max(0x20_0000), MemoryKind::Framebuffer, false, true, false);
-        }
-        for base in [
-            self.cfg.car_base, self.cfg.pmc_base, self.cfg.mc_base, self.cfg.emc_base,
-            self.cfg.sdmmc_base, self.cfg.dc_base, self.cfg.dsi_base,
-            self.aux.gicd_base, self.aux.gicc_base, self.aux.uart_base,
-        ] {
-            if base != 0 {
-                push(out, &mut idx, base & !0xFFF, 0x1_0000, MemoryKind::Mmio, false, false, true);
-            }
-        }
-        Ok(idx)
+        memory_map::snapshot(self, out)
     }
 
     fn exit_boot_services_and_final_map(&mut self, out: &mut [BoardMemoryRegion]) -> Result<usize, &'static str> {

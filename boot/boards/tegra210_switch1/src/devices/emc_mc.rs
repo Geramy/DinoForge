@@ -49,6 +49,47 @@ impl EmcMcController {
         self.total_writes
     }
 
+    /// Reads the DRAM aperture established by BPMP Stage-0 without changing MC or EMC.
+    /// Stage-1 runs from that DRAM, so it must never run `init_from_config` again.
+    pub fn describe_initialized_dram(
+        &self,
+        cfg: &BootStageConfig,
+        strap_id: u8,
+        soc_rev: SocRevision,
+    ) -> Result<DramInitResult, &'static str> {
+        // Match Stage-0's profile fallback order. The MC aperture, when present, is
+        // authoritative for the memory map; profile metadata alone cannot prove training.
+        let profile = cfg
+            .select_ram_profile(strap_id, soc_rev)
+            .or_else(|| cfg.ram_profiles.iter().find(|p| p.soc_rev == soc_rev))
+            .or_else(|| cfg.ram_profiles.first())
+            .copied()
+            .unwrap_or_else(|| RamProfile {
+                strap_id,
+                soc_rev,
+                init_khz: cfg.memory_training.init_khz,
+                target_khz: cfg.memory_training.target_khz,
+                size_mib: cfg.memory_training.max_size_mib,
+                ..RamProfile::empty()
+            });
+        let configured_size = if profile.size_mib != 0 {
+            profile.size_mib
+        } else {
+            cfg.memory_training.max_size_mib
+        };
+        let size_mib = self.mc.map(|mc| mc.read32(MC_EMEM_CFG)).unwrap_or(configured_size);
+        if size_mib == 0 || size_mib > cfg.memory_training.max_size_mib {
+            return Err("initialized DRAM aperture is zero or exceeds board limit");
+        }
+        Ok(DramInitResult {
+            profile,
+            dram_base: cfg.memory_training.dram_base,
+            dram_size_bytes: (size_mib as u64).saturating_mul(1024 * 1024),
+            mc_writes: 0,
+            emc_writes: 0,
+        })
+    }
+
     #[inline]
     fn wr_mc(&mut self, off: u64, val: u32) {
         if let Some(m) = self.mc {

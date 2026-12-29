@@ -5,11 +5,13 @@
 //! 2. Direct modchip `payload.bin` boot from microSD root, and
 //! 3. Hekate Payloads menu chainloading.
 //!
-//! Also provides `build_switch1_payload(...)` for `forge/builder` and `parse_switch1_payload(...)`
-//! for deterministic validation.
+//! Also retains the embedded-Stage-1 image builder for compatibility and provides
+//! `parse_switch1_payload(...)` for deterministic validation.
 
 use alloc::vec::Vec;
 use kernel_hal::crc32c_sw;
+mod iram_bounds;
+use iram_bounds::validate_iram_placement;
 
 pub const SWITCH1_PAYLOAD_MAGIC: [u8; 8] = *b"DFSW1PL\0";
 pub const SWITCH1_PAYLOAD_VERSION: u32 = 1;
@@ -235,20 +237,22 @@ pub fn build_switch1_payload(cfg: &Switch1PayloadConfig<'_>) -> Result<Vec<u8>, 
     let stub_preview = emit_armv4t_bpmp_stub(cfg, 0, 0);
     let stub_bytes_len = stub_preview.len() * 4;
     let stage1_offset = (SWITCH1_HEADER_TOTAL_SIZE + stub_bytes_len + 63) & !63;
-    let stage1_end = stage1_offset + cfg.stage1_aarch64.len();
+    let stage1_end = stage1_offset.checked_add(cfg.stage1_aarch64.len())
+        .ok_or("Switch1 Stage-1 size overflows usize")?;
     let fdt_offset = if cfg.fdt_blob.is_some() {
-        (stage1_end + 63) & !63
+        stage1_end.checked_add(63).ok_or("Switch1 FDT alignment overflows usize")? & !63
     } else {
         0
     };
     let fdt_size = cfg.fdt_blob.map(|b| b.len()).unwrap_or(0);
     let total_size = if let Some(fdt) = cfg.fdt_blob {
-        fdt_offset + fdt.len()
+        fdt_offset.checked_add(fdt.len()).ok_or("Switch1 FDT size overflows usize")?
     } else {
         stage1_end
     };
 
-    let stub_words = emit_armv4t_bpmp_stub(cfg, stage1_offset as u32, total_size as u32);
+    let total_size_u32 = validate_iram_placement(cfg, total_size)?;
+    let stub_words = emit_armv4t_bpmp_stub(cfg, stage1_offset as u32, total_size_u32);
     let mut image = Vec::with_capacity(total_size);
     image.resize(total_size, 0);
 
@@ -283,7 +287,7 @@ pub fn build_switch1_payload(cfg: &Switch1PayloadConfig<'_>) -> Result<Vec<u8>, 
         fdt_offset: fdt_offset as u32,
         fdt_size: fdt_size as u32,
         payload_crc32: crc,
-        total_size: total_size as u32,
+        total_size: total_size_u32,
         reserved: [0, 0],
     };
     image[4..64].copy_from_slice(&hdr.to_le_bytes());
@@ -299,9 +303,7 @@ pub fn stamp_compiled_bpmp_payload(
     if raw_bin.len() < SWITCH1_HEADER_TOTAL_SIZE + 4 {
         return Err("compiled Switch1 BPMP payload truncated");
     }
-    if raw_bin.len() > MAX_SWITCH1_PAYLOAD_BYTES || MAX_SWITCH1_PAYLOAD_BYTES > TEGRA_IRAM_SPAN_BYTES {
-        return Err("compiled Switch1 BPMP payload exceeds 126 KiB IRAM limit");
-    }
+    let total_size_u32 = validate_iram_placement(cfg, raw_bin.len())?;
     if cfg.iram_entry == 0 || (cfg.iram_entry & 0x3) != 0 {
         return Err("invalid BPMP IRAM entry alignment");
     }
@@ -327,7 +329,7 @@ pub fn stamp_compiled_bpmp_payload(
         fdt_offset: 0,
         fdt_size: 0,
         payload_crc32: crc,
-        total_size: raw_bin.len() as u32,
+        total_size: total_size_u32,
         reserved: [0, 0],
     };
     raw_bin[4..64].copy_from_slice(&hdr.to_le_bytes());

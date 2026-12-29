@@ -30,7 +30,8 @@ SECTIONS
         *(.data .data.*)
     } :data
 
-    .bss ALIGN(4K) :
+    /* AP identity tables require 16 KiB alignment (BootTable in smp.rs). */
+    .bss ALIGN(16K) :
     {
         *(.bss .bss.*)
         *(COMMON)

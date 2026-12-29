@@ -194,6 +194,22 @@ impl CarPmcController {
         let _ = self.ungate_partition(PMC_PARTID_SOR);
     }
 
+    /// Enables only the display domains that BPMP Stage-0 leaves gated.
+    /// Safe for Stage-1 in DRAM: no PLL, MC, EMC, or DRAM clock/reset writes.
+    pub fn enable_stage1_display_clocks(&mut self) -> Result<(), &'static str> {
+        self.wr(self.mmio.car, CAR_RST_DEV_L_SET, CAR_DEV_L_DISP1);
+        self.wr(self.mmio.car, CAR_RST_DEV_H_SET, CAR_DEV_H_DSI);
+        self.wr(self.mmio.car, CAR_CLK_ENB_L_SET, CAR_DEV_L_DISP1);
+        self.wr(self.mmio.car, CAR_CLK_ENB_H_SET, CAR_DEV_H_DSI);
+        self.wr(self.mmio.car, CAR_CLK_SOURCE_DISP1, 0x0000_0000);
+        self.wr(self.mmio.car, CAR_RST_DEV_L_CLR, CAR_DEV_L_DISP1);
+        self.wr(self.mmio.car, CAR_RST_DEV_H_CLR, CAR_DEV_H_DSI);
+        if !self.ungate_partition(PMC_PARTID_DISA) || !self.ungate_partition(PMC_PARTID_SOR) {
+            return Err("display PMC partition ungate timeout");
+        }
+        Ok(())
+    }
+
     /// Programs `SB_AA64_RESET_{LOW,HIGH}` and releases CCPLEX Cortex-A57 Core 0 in AArch64 EL3.
     pub fn reset_and_launch_ccplex(&mut self, entry_phys: u64) -> Result<(), &'static str> {
         if entry_phys == 0 || (entry_phys & 0x3) != 0 {
