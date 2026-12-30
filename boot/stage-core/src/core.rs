@@ -1,6 +1,6 @@
 //! `BootStageCore<B: PlatformBootBoard>` orchestration of the DinoBoot pipeline.
 
-use alloc::vec;
+use alloc::{format, vec};
 
 use runtime_abi::{BootInfo, FingerprintMode, MemoryRegion};
 
@@ -15,7 +15,7 @@ use crate::handoff::{
 };
 use crate::paging::{FramePool, PageTableBuilder, map_hhdm_and_framebuffer};
 use crate::pki_verify::{
-    BootVerifyOutcome, BootVerifyStatus, parse_boot_policy, verify_kernel_image,
+    BootVerifyOutcome, BootVerifyPolicy, BootVerifyStatus, parse_boot_policy, verify_kernel_image,
 };
 
 const MAX_BOARD_MMAP_ENTRIES: usize = 512;
@@ -115,15 +115,38 @@ impl<B: PlatformBootBoard> BootStageCore<B> {
             .ok_or("missing KERNEL.ELF boot artifact")?;
         let sig_slice = self.board.load_boot_file(BootFileId::KernelSignature)?;
 
-        let (elf_ptr, elf_len, verify_outcome) = {
+        self.board.log_str("[boot/pki] policy=");
+        self.board.log_str(match verify_policy {
+            BootVerifyPolicy::Enforcing => "enforcing",
+            BootVerifyPolicy::UnlockedDev => "unlocked_dev",
+        });
+        self.board.log_str(if policy_slice.is_some() {
+            " BOOT.POLICY=present"
+        } else {
+            " BOOT.POLICY=absent"
+        });
+        self.board.log_str(if sig_slice.is_some() {
+            " KERNEL.SIG=present\n"
+        } else {
+            " KERNEL.SIG=absent\n"
+        });
+
+        let verification = {
             let raw_elf = unsafe { self.slice_of(kernel_slice) };
             let detached_sig = sig_slice.map(|s| unsafe { self.slice_of(s) });
             let clock = self.board.validity_clock();
-            let (verified_bytes, outcome) =
-                verify_kernel_image(raw_elf, detached_sig, verify_policy, clock).map_err(|_| {
-                    "Tier-0 verified boot rejected kernel image"
-                })?;
-            (verified_bytes.as_ptr(), verified_bytes.len(), outcome)
+            verify_kernel_image(raw_elf, detached_sig, verify_policy, clock)
+                .map(|(verified_bytes, outcome)| (verified_bytes.as_ptr(), verified_bytes.len(), outcome))
+                .map_err(|err| format!("{err}"))
+        };
+        let (elf_ptr, elf_len, verify_outcome) = match verification {
+            Ok(result) => result,
+            Err(error) => {
+                self.board.log_str("[boot/pki] rejection: ");
+                self.board.log_str(&error);
+                self.board.log_str("\n");
+                return Err("Tier-0 verified boot rejected kernel image");
+            }
         };
 
         match verify_outcome.status {

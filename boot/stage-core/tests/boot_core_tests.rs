@@ -366,6 +366,29 @@ fn boot_stage_core_executes_full_unlocked_dev_pipeline() {
         .insert(BootFileId::BootPolicy.posix_path(), b"enforcing\n".to_vec());
     let mut enforcing_core = BootStageCore::new(enforcing_board);
     assert!(enforcing_core.boot().is_err());
+    let logs = enforcing_core.board().logs.join("");
+    assert!(logs.contains("policy=enforcing BOOT.POLICY=present KERNEL.SIG=absent"));
+    assert!(logs.contains("rejection: Tier-0 verified boot enforcing mode"));
+}
+
+#[test]
+fn boot_stage_core_reports_invalid_detached_signature_even_in_developer_mode() {
+    let mut board = MockBoard::new();
+    board.files.insert(
+        BootFileId::KernelImage.posix_path(),
+        build_test_elf64(EM_AARCH64, 0xffff_ffff_8000_0040, b"\x00\x00\x00\x00", b"X", 0),
+    );
+    board
+        .files
+        .insert(BootFileId::BootPolicy.posix_path(), b"unlocked_dev\n".to_vec());
+    board
+        .files
+        .insert(BootFileId::KernelSignature.posix_path(), b"invalid".to_vec());
+    let mut core = BootStageCore::new(board);
+    assert!(core.boot().is_err());
+    let logs = core.board().logs.join("");
+    assert!(logs.contains("policy=unlocked_dev BOOT.POLICY=present KERNEL.SIG=present"));
+    assert!(logs.contains("rejection: malformed .dinoforge.sig envelope"));
 }
 
 #[test]
