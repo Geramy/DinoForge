@@ -143,6 +143,7 @@ pub fn uart_init_and_banner() {
 }
 
 pub fn uart_putc(b: u8) {
+    crate::boot_log::record_byte(b);
     for _ in 0..10_000u32 {
         if (mmio_read32(UART_A_BASE + 0x14) & (1 << 5)) != 0 {
             break;

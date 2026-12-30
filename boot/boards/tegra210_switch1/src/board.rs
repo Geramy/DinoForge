@@ -28,7 +28,10 @@ use boot_stage_core::paging::{PageTableBuilder, PageTableDialect};
 use boot_stage_core::pki_verify::BootVerifyOutcome;
 use boot_stage_core::ramdisk::{SliceBlockSource, find_esp_partition};
 use kernel_driver_kit::mmio::MmioRegion;
-use runtime_abi::{EarlyUartKind, FirmwareTableKind, FramebufferInfo, MemoryKind, PixelFormat};
+use runtime_abi::{
+    EarlyUartKind, FirmwareTableKind, FramebufferInfo, MemoryKind, PixelFormat,
+    SWITCH1_BOOT_LOG_PHYS_BASE, append_raw_boot_log_ring,
+};
 
 /// Auxiliary platform addresses & execution controls supplied by FDT / bare-metal entry / tests.
 #[derive(Debug, Clone, Copy)]
@@ -250,11 +253,12 @@ impl PlatformBootBoard for Tegra210Board<'_> {
     fn log_str(&mut self, msg: &str) {
         self.log_bytes = self.log_bytes.saturating_add(msg.len());
         if self.aux.live_uart && self.aux.uart_base != 0 {
+            if self.dram_base == RESIDENT_EL3_MONITOR_BASE {
+                unsafe { append_raw_boot_log_ring(SWITCH1_BOOT_LOG_PHYS_BASE as *mut u8, msg.as_bytes(), true) };
+            }
             let uart = MmioRegion::new(self.aux.uart_base);
             for b in msg.bytes() {
-                for _ in 0..10_000 {
-                    if (uart.read32(UART_LSR) & UART_LSR_THRE) != 0 { break; }
-                }
+                for _ in 0..10_000 { if (uart.read32(UART_LSR) & UART_LSR_THRE) != 0 { break; } }
                 uart.write32(UART_THR_RBR, b as u32);
             }
         }
@@ -272,7 +276,6 @@ impl PlatformBootBoard for Tegra210Board<'_> {
     fn firmware_table(&mut self) -> (FirmwareTableKind, u64) {
         if self.aux.fdt_phys != 0 { (FirmwareTableKind::DeviceTree, self.aux.fdt_phys) } else { (FirmwareTableKind::None, 0) }
     }
-
     fn framebuffer(&mut self) -> Option<FramebufferInfo> { self.framebuffer }
 
     fn alloc_zeroed_pages(&mut self, num_pages: usize) -> Result<u64, &'static str> {
@@ -380,13 +383,14 @@ impl PlatformBootBoard for Tegra210Board<'_> {
     fn exit_boot_services_and_final_map(&mut self, out: &mut [BoardMemoryRegion]) -> Result<usize, &'static str> {
         self.memory_map_snapshot(out)
     }
-
+    fn early_boot_log_phys(&self) -> Option<u64> {
+        (self.aux.live_uart && self.dram_base == RESIDENT_EL3_MONITOR_BASE).then_some(SWITCH1_BOOT_LOG_PHYS_BASE)
+    }
     fn stage_platform_handoffs(
         &mut self, pt: &mut PageTableBuilder, usable_ram_bytes: u64, verify_outcome: &BootVerifyOutcome,
     ) -> Result<(), &'static str> {
         stage_sysconfig_handoff(self, pt, usable_ram_bytes, verify_outcome)
     }
-
     fn jump_to_kernel(&mut self, args: &KernelJumpArgs) -> Result<(), &'static str> {
         self.last_jump = Some(*args);
         Ok(())

@@ -300,7 +300,7 @@ fn boot_inner(image_handle: Handle, system_table: *mut efi::SystemTable) -> Resu
         binpack_size: binpack_len,
         early_uart_base: uart_base,
         early_uart_kind: uart_kind,
-        _pad3: 0,
+        _pad3: runtime_abi::BOOT_INFO_FLAG_BOOT_LOG,
     };
     unsafe {
         core::ptr::write(boot_info_phys as *mut BootInfo, boot_info);

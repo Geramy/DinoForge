@@ -34,6 +34,9 @@ pub trait BlockHw: DriverMeta {
     fn hw_diag_bits(&self) -> u64 {
         0
     }
+    fn hw_write_boot_log_mirror(&mut self, _bytes: &[u8]) -> bool {
+        false
+    }
 
     /// Optional virtual address of the controller's real DMA bounce buffer (if the leaf copies
     /// between caller buffers and an internal DMA frame).
@@ -221,5 +224,9 @@ impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
 
     fn diag_bits(&self) -> u64 {
         self.hw.hw_diag_bits()
+    }
+
+    fn write_boot_log_mirror(&mut self, bytes: &[u8]) -> bool {
+        self.hw.hw_write_boot_log_mirror(bytes)
     }
 }

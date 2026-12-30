@@ -91,6 +91,12 @@ pub trait BlockDevice {
     fn diag_bits(&self) -> u64 {
         0
     }
+    /// Optional safe in-place mirror of the boot log onto a preallocated host-readable file
+    /// (e.g., `EFI/DINOFORGE/BOOT.LOG` on a Switch 1 FAT32 microSD card). Never mutates
+    /// partition tables, FAT tables, or directory entries.
+    fn write_boot_log_mirror(&mut self, _bytes: &[u8]) -> bool {
+        false
+    }
 }
 
 /// Null block device used when a machine manifest defines no fixed block controller.
@@ -146,6 +152,7 @@ pub struct PlatformConsole<'a, P: PlatformDevices>(pub &'a mut P);
 
 impl<P: PlatformDevices> fmt::Write for PlatformConsole<'_, P> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        crate::boot_log::append_kernel(s.as_bytes());
         self.0.write_console(s);
         Ok(())
     }

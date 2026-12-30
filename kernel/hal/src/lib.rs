@@ -5,12 +5,14 @@
 //! Zero-cost static-dispatch ISA, paging, DMA, platform, and checksum contracts.
 
 pub mod addr;
+pub mod boot_log;
 pub mod crc;
 pub mod memory;
 pub mod mmio;
 pub mod platform;
 
 pub use addr::{CpuId, HalError, PhysAddr, VirtAddr};
+pub use boot_log::{BootLogStats, KERNEL_BOOT_LOG_CAPACITY};
 pub use crc::crc32c_sw;
 pub use memory::{
     DmaCoherency, FrameAllocator, MemoryType, PageFlags, PageSize, PageTable, VmLayout, VmRegions,

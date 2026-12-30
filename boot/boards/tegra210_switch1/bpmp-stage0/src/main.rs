@@ -9,6 +9,7 @@
 #![no_std]
 #![no_main]
 
+mod boot_log;
 mod bringup;
 mod dram;
 mod entry;
@@ -17,6 +18,7 @@ mod sdmmc;
 
 use core::panic::PanicInfo;
 
+use boot_log::enable_dram_boot_log;
 use bringup::{
     CCPLEX_ENTRY_PHYS, bringup_base_clocks_and_resets, bringup_pmic,
     bringup_sdmmc1_pins_power_and_clocks, detect_soc_and_strap, halt_bpmp, launch_ccplex_aarch64,
@@ -45,6 +47,7 @@ pub extern "C" fn bpmp_main() -> ! {
     if let Err(err) = bringup_dram(soc_rev, strap_id) {
         fatal_halt("DRAM", err);
     }
+    enable_dram_boot_log();
 
     if let Err(err) = bringup_sdmmc1_pins_power_and_clocks() {
         fatal_halt("SDMMC1-PWR", err);

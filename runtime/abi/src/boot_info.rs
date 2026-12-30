@@ -67,4 +67,12 @@ impl BootInfo {
             None
         }
     }
+
+    pub const fn has_boot_log_handoff(&self) -> bool {
+        (self._pad3 & crate::boot_log::BOOT_INFO_FLAG_BOOT_LOG) != 0
+    }
+
+    pub fn set_boot_log_handoff(&mut self) {
+        self._pad3 |= crate::boot_log::BOOT_INFO_FLAG_BOOT_LOG;
+    }
 }

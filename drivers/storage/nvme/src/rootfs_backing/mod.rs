@@ -60,6 +60,7 @@ pub struct RootfsBacking {
     pub(super) total_sectors: u64,
     pub(super) extent_count: usize,
     pub(super) extents: [RootfsExtent; MAX_ROOTFS_EXTENTS],
+    pub(super) boot_log_extent: Option<RootfsExtent>,
 }
 
 impl RootfsBacking {
@@ -70,6 +71,7 @@ impl RootfsBacking {
             total_sectors,
             extent_count: 0,
             extents: [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS],
+            boot_log_extent: None,
         }
     }
 
@@ -80,6 +82,7 @@ impl RootfsBacking {
             total_sectors,
             extent_count: 0,
             extents: [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS],
+            boot_log_extent: None,
         }
     }
 
@@ -90,6 +93,7 @@ impl RootfsBacking {
             total_sectors,
             extent_count: 0,
             extents: [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS],
+            boot_log_extent: None,
         }
     }
 
@@ -100,6 +104,7 @@ impl RootfsBacking {
             total_sectors,
             extent_count: 0,
             extents: [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS],
+            boot_log_extent: None,
         }
     }
 
@@ -121,6 +126,10 @@ impl RootfsBacking {
 
     pub fn extents(&self) -> &[RootfsExtent] {
         &self.extents[..self.extent_count]
+    }
+
+    pub const fn boot_log_extent(&self) -> Option<RootfsExtent> {
+        self.boot_log_extent
     }
 
     /// Translates `logical_lba` to `(phys_lba, contiguous_sectors_available)`.
@@ -223,14 +232,21 @@ where
 
     push_unique(&mut fat_candidates, &mut fat_cand_len, 0);
 
+    let mut fallback_boot_log: Option<RootfsExtent> = None;
     for cand in fat_candidates[..fat_cand_len].iter().flatten() {
-        if let Some(backing) = fat32::probe_fat32_rootfs_image(*cand, &mut read_raw) {
+        let (rootfs_opt, log_opt) = fat32::probe_fat32_rootfs_and_log(*cand, &mut read_raw);
+        if let Some(backing) = rootfs_opt {
             return backing;
+        }
+        if fallback_boot_log.is_none() {
+            fallback_boot_log = log_opt;
         }
     }
 
     // Safety guarantee: NEVER overwrite an MBR/GPT/FAT32 SD card with DinoFs::format().
-    RootfsBacking::detached_ram(total_device_sectors.max(2048))
+    let mut detached = RootfsBacking::detached_ram(total_device_sectors.max(2048));
+    detached.boot_log_extent = fallback_boot_log;
+    detached
 }
 
 fn push_unique(arr: &mut [Option<u64>], len: &mut usize, val: u64) {

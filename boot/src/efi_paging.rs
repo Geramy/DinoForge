@@ -168,7 +168,19 @@ pub(crate) fn stage_boot_handoffs(
         kernel_sig::BOOT_VERIFY_HANDOFF_VADDR,
         verify_handoff_phys,
         PTE_NO_EXECUTE,
-    )
+    )?;
+
+    let boot_log_phys = alloc_pages(bs, runtime_abi::BOOT_LOG_HANDOFF_PAGES)?;
+    crate::efi_console::attach_boot_log_handoff(boot_log_phys);
+    for i in 0..runtime_abi::BOOT_LOG_HANDOFF_PAGES {
+        let off = (i as u64) * 4096;
+        pt.map_4k(
+            runtime_abi::BOOT_LOG_HANDOFF_VADDR + off,
+            boot_log_phys + off,
+            PTE_NO_EXECUTE,
+        )?;
+    }
+    Ok(())
 }
 
 #[allow(unused_variables)]

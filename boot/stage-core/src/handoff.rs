@@ -1,7 +1,8 @@
 //! `runtime_abi::BootInfo` and `BootVerifyHandoff` builders and kernel jump helpers.
 
 use runtime_abi::{
-    AbiSlice, BOOT_INFO_ABI_VERSION, BOOT_INFO_MAGIC, BootInfo, EarlyUartKind, FingerprintMode,
+    AbiSlice, BOOT_INFO_ABI_VERSION, BOOT_INFO_FLAG_BOOT_LOG, BOOT_INFO_MAGIC,
+    BOOT_LOG_HANDOFF_PAGES, BOOT_LOG_HANDOFF_VADDR, BootInfo, EarlyUartKind, FingerprintMode,
     FirmwareTableKind, FramebufferInfo, MemoryRegion,
 };
 
@@ -27,6 +28,24 @@ pub struct BootInfoParams<'a> {
     pub initrd: Option<PhysSlice>,
     pub binpack: Option<PhysSlice>,
     pub early_uart: (u64, EarlyUartKind),
+    pub has_boot_log_handoff: bool,
+}
+
+/// Maps the board's 64 KiB (`BOOT_LOG_HANDOFF_PAGES`) `DFBLOG01` early boot-log ring read-only
+/// (`R--`, NX) at [`BOOT_LOG_HANDOFF_VADDR`] when supplied by the board.
+pub fn stage_boot_log_handoff<B: PlatformBootBoard>(
+    board: &B,
+    pt: &mut PageTableBuilder,
+) -> Result<bool, &'static str> {
+    let Some(phys_base) = board.early_boot_log_phys() else {
+        return Ok(false);
+    };
+    let page_size = board.page_size();
+    for i in 0..BOOT_LOG_HANDOFF_PAGES {
+        let off = (i as u64) * page_size;
+        pt.map_4k(BOOT_LOG_HANDOFF_VADDR + off, phys_base + off, PTE_NO_EXECUTE)?;
+    }
+    Ok(true)
 }
 
 /// Allocates one page, writes [`BootVerifyHandoff`], and maps it read-only (`R--`) at
@@ -117,7 +136,11 @@ pub fn build_and_write_boot_info<B: PlatformBootBoard>(
         binpack_size,
         early_uart_base: params.early_uart.0,
         early_uart_kind: params.early_uart.1,
-        _pad3: 0,
+        _pad3: if params.has_boot_log_handoff {
+            BOOT_INFO_FLAG_BOOT_LOG
+        } else {
+            0
+        },
     };
     boot_info.validate()?;
 

@@ -10,8 +10,8 @@ use crate::board::{
 use crate::config::BootStageConfig;
 use crate::elf_load::{ElfLoadLayout, load_elf64_segments};
 use crate::handoff::{
-    BootInfoParams, build_and_write_boot_info, jump_to_kernel_entry, stage_verify_handoff,
-    write_exit_memory_map,
+    BootInfoParams, build_and_write_boot_info, jump_to_kernel_entry, stage_boot_log_handoff,
+    stage_verify_handoff, write_exit_memory_map,
 };
 use crate::paging::{FramePool, PageTableBuilder, map_hhdm_and_framebuffer};
 use crate::pki_verify::{
@@ -189,6 +189,7 @@ impl<B: PlatformBootBoard> BootStageCore<B> {
         self.board
             .stage_platform_handoffs(&mut pt, usable_ram_bytes, &verify_outcome)?;
         stage_verify_handoff(&mut self.board, &mut pt, &verify_outcome)?;
+        let has_boot_log_handoff = stage_boot_log_handoff(&self.board, &mut pt)?;
         map_hhdm_and_framebuffer(&mut pt, hhdm_offset, max_phys, fb.as_ref(), snap)?;
 
         self.board
@@ -223,6 +224,7 @@ impl<B: PlatformBootBoard> BootStageCore<B> {
                 initrd,
                 binpack,
                 early_uart,
+                has_boot_log_handoff,
             },
         )?;
 

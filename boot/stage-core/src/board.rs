@@ -237,6 +237,12 @@ pub trait PlatformBootBoard: Sized {
         64u64 * 1024 * 1024 * 1024
     }
 
+    /// Optional physical base address of a 64 KiB (`BOOT_LOG_HANDOFF_PAGES`) `DFBLOG01` early
+    /// boot-log ring to map read-only (`R--`) at `BOOT_LOG_HANDOFF_VADDR` for the kernel.
+    fn early_boot_log_phys(&self) -> Option<u64> {
+        None
+    }
+
     /// Optional hook to stage additional read-only handoff pages (such as `SYSCONFIG.BIN`)
     /// before HHDM and final `ExitBootServices`.
     fn stage_platform_handoffs(

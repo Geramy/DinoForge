@@ -119,31 +119,54 @@ impl FatCache {
     }
 }
 
-pub(super) fn probe_fat32_rootfs_image<F>(part_lba: u64, read_raw: &mut F) -> Option<RootfsBacking>
+const MAX_BOOT_LOG_SECTORS: u64 = 128; // 64 KiB cap for preallocated EFI/DINOFORGE/BOOT.LOG
+
+pub(super) fn probe_fat32_rootfs_and_log<F>(
+    part_lba: u64,
+    read_raw: &mut F,
+) -> (Option<RootfsBacking>, Option<RootfsExtent>)
 where
     F: FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<(), HalError>,
 {
     let mut vbr = [0u8; SECTOR_SIZE];
-    read_raw(part_lba, &mut vbr).ok()?;
-    let bpb = Fat32Bpb::parse(part_lba, &vbr)?;
+    if read_raw(part_lba, &mut vbr).is_err() {
+        return (None, None);
+    }
+    let Some(bpb) = Fat32Bpb::parse(part_lba, &vbr) else {
+        return (None, None);
+    };
     let mut fat = FatCache::new();
 
-    let (efi_cl, _, efi_dir) = find_dir_entry(&bpb, &mut fat, bpb.root_cluster, b"EFI", read_raw)?;
+    let Some((efi_cl, _, efi_dir)) =
+        find_dir_entry(&bpb, &mut fat, bpb.root_cluster, b"EFI", read_raw)
+    else {
+        return (None, None);
+    };
     if !efi_dir || efi_cl < 2 {
-        return None;
+        return (None, None);
     }
-    let (df_cl, _, df_dir) = find_dir_entry(&bpb, &mut fat, efi_cl, b"DINOFORGE", read_raw)?;
+    let Some((df_cl, _, df_dir)) = find_dir_entry(&bpb, &mut fat, efi_cl, b"DINOFORGE", read_raw)
+    else {
+        return (None, None);
+    };
     if !df_dir || df_cl < 2 {
-        return None;
+        return (None, None);
     }
-    let (img_cl, img_size, img_dir) =
-        find_dir_entry(&bpb, &mut fat, df_cl, b"ROOTFS.IMG", read_raw)?;
+
+    // Optional preallocated `/EFI/DINOFORGE/BOOT.LOG` contiguous extent (in-place safe mirror).
+    let boot_log_extent = probe_contiguous_file_extent(&bpb, &mut fat, df_cl, b"BOOT.LOG", MAX_BOOT_LOG_SECTORS, read_raw);
+
+    let Some((img_cl, img_size, img_dir)) =
+        find_dir_entry(&bpb, &mut fat, df_cl, b"ROOTFS.IMG", read_raw)
+    else {
+        return (None, boot_log_extent);
+    };
     if img_dir || img_cl < 2 {
-        return None;
+        return (None, boot_log_extent);
     }
     let target_sectors = (img_size as u64) / (SECTOR_SIZE as u64);
     if target_sectors < 16 {
-        return None;
+        return (None, boot_log_extent);
     }
 
     let mut extents = [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS];
@@ -153,18 +176,22 @@ where
     let mut steps = 0u32;
 
     while logical < target_sectors {
-        let cluster = cur?;
+        let Some(cluster) = cur else {
+            return (None, boot_log_extent);
+        };
         steps += 1;
         if steps > bpb.total_clusters {
-            return None;
+            return (None, boot_log_extent);
         }
-        let phys = bpb.cluster_lba(cluster)?;
+        let Some(phys) = bpb.cluster_lba(cluster) else {
+            return (None, boot_log_extent);
+        };
         let take = (target_sectors - logical).min(bpb.spc);
         if ext_count > 0 && extents[ext_count - 1].phys_lba + extents[ext_count - 1].sector_count == phys {
             extents[ext_count - 1].sector_count += take;
         } else {
             if ext_count >= MAX_ROOTFS_EXTENTS {
-                return None;
+                return (None, boot_log_extent);
             }
             extents[ext_count] = RootfsExtent {
                 logical_lba: logical,
@@ -175,16 +202,63 @@ where
         }
         logical += take;
         if logical < target_sectors {
-            cur = fat.next_cluster(&bpb, cluster, read_raw)?;
+            cur = match fat.next_cluster(&bpb, cluster, read_raw) {
+                Some(next) => next,
+                None => return (None, boot_log_extent),
+            };
         }
     }
 
-    Some(RootfsBacking {
-        kind: RootfsBackingKind::Fat32Image,
-        lba_offset: extents[0].phys_lba,
-        total_sectors: target_sectors,
-        extent_count: ext_count,
-        extents,
+    (
+        Some(RootfsBacking {
+            kind: RootfsBackingKind::Fat32Image,
+            lba_offset: extents[0].phys_lba,
+            total_sectors: target_sectors,
+            extent_count: ext_count,
+            extents,
+            boot_log_extent,
+        }),
+        boot_log_extent,
+    )
+}
+
+fn probe_contiguous_file_extent<F>(
+    bpb: &Fat32Bpb,
+    fat: &mut FatCache,
+    dir_cluster: u32,
+    name: &[u8],
+    max_sectors: u64,
+    read_raw: &mut F,
+) -> Option<RootfsExtent>
+where
+    F: FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<(), HalError>,
+{
+    let (start_cl, file_size, is_dir) = find_dir_entry(bpb, fat, dir_cluster, name, read_raw)?;
+    if is_dir || start_cl < 2 {
+        return None;
+    }
+    let want_sectors = ((file_size as u64) / (SECTOR_SIZE as u64)).min(max_sectors);
+    if want_sectors == 0 {
+        return None;
+    }
+    let first_phys = bpb.cluster_lba(start_cl)?;
+    let mut covered = want_sectors.min(bpb.spc);
+    let mut cur = start_cl;
+    while covered < want_sectors {
+        let Some(Some(next)) = fat.next_cluster(bpb, cur, read_raw) else {
+            break;
+        };
+        let next_phys = bpb.cluster_lba(next)?;
+        if next_phys != first_phys + covered {
+            break;
+        }
+        covered = (covered + bpb.spc).min(want_sectors);
+        cur = next;
+    }
+    Some(RootfsExtent {
+        logical_lba: 0,
+        phys_lba: first_phys,
+        sector_count: covered,
     })
 }
 

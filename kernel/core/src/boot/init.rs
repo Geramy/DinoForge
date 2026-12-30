@@ -66,6 +66,8 @@ where
         A::halt_loop();
     }
 
+    super::boot_log::import_early_boot_log(boot_info);
+
     let mut devices = P::init(boot_info);
     {
         let mut con = PlatformConsole(&mut devices);

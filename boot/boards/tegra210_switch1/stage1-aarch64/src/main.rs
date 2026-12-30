@@ -32,7 +32,7 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use kernel_driver_kit::mmio::MmioRegion;
 use profiles::SWITCH1_BOOT_CONFIG;
-use runtime_abi::EarlyUartKind;
+use runtime_abi::{EarlyUartKind, SWITCH1_BOOT_LOG_PHYS_BASE, append_raw_boot_log_ring};
 
 // Tegra X1 (`T210` / `T210B01`) auxiliary MMIO controller base addresses.
 const TEGRA_FLOW_BASE: u64 = 0x6000_7000;
@@ -96,6 +96,11 @@ fn uart_write_byte(base: u64, kind: u8, b: u8) {
 fn early_log(msg: &str) {
     let base = ACTIVE_UART_BASE.load(Ordering::Relaxed);
     let kind = ACTIVE_UART_KIND.load(Ordering::Relaxed);
+    if kind == UART_KIND_NS16550 {
+        unsafe {
+            append_raw_boot_log_ring(SWITCH1_BOOT_LOG_PHYS_BASE as *mut u8, msg.as_bytes(), true);
+        }
+    }
     for b in msg.bytes() {
         if b == b'\n' {
             uart_write_byte(base, kind, b'\r');

@@ -183,6 +183,7 @@ pub(super) fn load_and_enter_init_phase<A: Arch, P: PlatformDevices>(
                         P::Info::NUM_CORES
                     );
                 }
+                let _ = super::boot_log::flush_boot_log_mounted::<P>(devices);
                 let exit_code = unsafe { A::enter_userspace(img.entry_va, img.user_stack_top) };
                 let (caps_total, reclaimed_total) = {
                     let st = SYSCALL_STATE.lock();

@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod boot_info;
+pub mod boot_log;
 pub mod elf_sig;
 pub mod sched;
 pub mod syscall;
@@ -8,6 +9,12 @@ pub mod sysconfig;
 pub mod types;
 
 pub use boot_info::{BOOT_INFO_ABI_VERSION, BOOT_INFO_MAGIC, BootInfo};
+pub use boot_log::{
+    BOOT_INFO_FLAG_BOOT_LOG, BOOT_LOG_DATA_CAPACITY, BOOT_LOG_HANDOFF_BYTES,
+    BOOT_LOG_HANDOFF_PAGES, BOOT_LOG_HANDOFF_VADDR, BOOT_LOG_HEADER_BYTES, BOOT_LOG_MAGIC,
+    BOOT_LOG_VERSION, BootLogPageHeader, SWITCH1_BOOT_LOG_PHYS_BASE, append_raw_boot_log_ring,
+    init_raw_boot_log_ring, read_raw_boot_log_ring,
+};
 pub use elf_sig::{
     AT_DINO_BOOT_CAP, AT_DINO_BOOT_STATUS, AT_DINO_TRUST_TIER, AT_DINO_VERIFY_POLICY,
     BOOT_VERIFY_HANDOFF_MAGIC, BOOT_VERIFY_HANDOFF_VADDR, BootVerifyHandoff, BootVerifyStatus,

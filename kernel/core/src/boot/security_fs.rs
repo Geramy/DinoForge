@@ -217,5 +217,11 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
         }
         None => {}
     }
+    if let Some(ref mut fs) = mounted_fs
+        && let Some(blk) = devices.boot_block_mut()
+    {
+        let report = super::boot_log::persist_boot_log_on_mount(fs, blk);
+        super::boot_log::emit_persist_report(devices, report);
+    }
     mounted_fs
 }

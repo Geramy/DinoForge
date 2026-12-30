@@ -140,6 +140,46 @@ impl<B: SdhciBus> BlockHw for TegraSdmmcCore<B> {
             | ((kind_id & 0xF) << 44)
             | (exts << 48)
     }
+
+    fn hw_write_boot_log_mirror(&mut self, bytes: &[u8]) -> bool {
+        self.ensure_probed();
+        if !self.live_card {
+            return false;
+        }
+        let Some(ext) = self.backing.boot_log_extent() else {
+            return false;
+        };
+        if ext.sector_count == 0 {
+            return false;
+        }
+        let ssz = SDMMC_SECTOR_SIZE as usize;
+        let max_bytes = (ext.sector_count as usize).saturating_mul(ssz);
+        let payload = &bytes[..bytes.len().min(max_bytes)];
+        let data_sectors = payload.len().div_ceil(ssz).max(1) as u64;
+        // Write payload sectors + clear one trailing sector (if space remains) so stale lines
+        // from a previous longer boot do not bleed into the tail.
+        let clear_sectors = ext.sector_count.min(data_sectors + 1);
+        let mut sec = [b' '; 512];
+        for i in 0..clear_sectors {
+            let start = (i as usize) * ssz;
+            if start < payload.len() {
+                let end = (start + ssz).min(payload.len());
+                let take = end - start;
+                sec[..take].copy_from_slice(&payload[start..end]);
+                if take < ssz {
+                    sec[take] = b'\n';
+                    sec[take + 1..].fill(b' ');
+                }
+            } else {
+                sec.fill(b' ');
+                sec[ssz - 1] = b'\n';
+            }
+            if self.write_raw_blocks_live(ext.phys_lba + i, 1, &sec).is_err() {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// Instantiates, initializes, and resolves rootfs backing for a Tegra210 SDMMC `BlockEngine`.

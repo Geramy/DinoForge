@@ -62,7 +62,47 @@ fn serial_byte(b: u8) {
     }
 }
 
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use runtime_abi::{append_raw_boot_log_ring, init_raw_boot_log_ring};
+
+const UEFI_PRE_HANDOFF_LOG_CAP: usize = 8192;
+static mut UEFI_PRE_HANDOFF_LOG: [u8; UEFI_PRE_HANDOFF_LOG_CAP] = [0u8; UEFI_PRE_HANDOFF_LOG_CAP];
+static UEFI_PRE_HANDOFF_LEN: AtomicUsize = AtomicUsize::new(0);
+static UEFI_HANDOFF_RING_PHYS: AtomicU64 = AtomicU64::new(0);
+
+/// Attaches the allocated 64 KiB `DFBLOG01` handoff buffer and flushes pre-handoff UEFI logs.
+pub(crate) fn attach_boot_log_handoff(phys_base: u64) {
+    let ptr = phys_base as *mut u8;
+    unsafe {
+        init_raw_boot_log_ring(ptr);
+        let pre_len = UEFI_PRE_HANDOFF_LEN.load(Ordering::Relaxed).min(UEFI_PRE_HANDOFF_LOG_CAP);
+        if pre_len > 0 {
+            let pre_slice = core::slice::from_raw_parts(
+                core::ptr::addr_of!(UEFI_PRE_HANDOFF_LOG) as *const u8,
+                pre_len,
+            );
+            append_raw_boot_log_ring(ptr, pre_slice, false);
+        }
+    }
+    UEFI_HANDOFF_RING_PHYS.store(phys_base, Ordering::Release);
+}
+
 pub(crate) fn serial_str(s: &str) {
+    let ring = UEFI_HANDOFF_RING_PHYS.load(Ordering::Acquire);
+    if ring != 0 {
+        unsafe { append_raw_boot_log_ring(ring as *mut u8, s.as_bytes(), false) };
+    } else {
+        let cur = UEFI_PRE_HANDOFF_LEN.load(Ordering::Relaxed);
+        let avail = UEFI_PRE_HANDOFF_LOG_CAP.saturating_sub(cur);
+        let take = s.len().min(avail);
+        if take > 0 {
+            unsafe {
+                let dst = (core::ptr::addr_of_mut!(UEFI_PRE_HANDOFF_LOG) as *mut u8).add(cur);
+                core::ptr::copy_nonoverlapping(s.as_ptr(), dst, take);
+            }
+            UEFI_PRE_HANDOFF_LEN.store(cur + take, Ordering::Relaxed);
+        }
+    }
     for b in s.bytes() {
         if b == b'\n' {
             serial_byte(b'\r');
