@@ -340,6 +340,10 @@ pub fn set_live_reclaim_policy(policy: ReclaimPolicyConfig) {
     LIVE_RECLAIM.lock().policy = policy;
 }
 
+pub fn set_live_reclaim_power_mode(mode: super::types::PowerMode) {
+    LIVE_RECLAIM.lock().policy.power_mode = mode;
+}
+
 pub fn reset_live_reclaim_for_test() {
     LIVE_RECLAIM.lock().reset();
 }

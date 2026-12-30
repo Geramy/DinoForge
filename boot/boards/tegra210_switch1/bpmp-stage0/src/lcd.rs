@@ -10,7 +10,7 @@ use core::ptr::{read_volatile, write_volatile};
 const DC0: u32 = 0x5420_0000; const DSI: u32 = 0x5430_0000; const BPMP_CACHE: u32 = 0x5004_0000;
 const TMRUS: u32 = 0x6000_5010; const CAR: u32 = 0x6000_6000; const GPIO: u32 = 0x6000_D000;
 const APB_MISC: u32 = 0x7000_0000; const PINMUX: u32 = 0x7000_3000; const PWM: u32 = 0x7000_A000;
-const I2C1: u32 = 0x7000_C000; const I2C5: u32 = 0x7000_D000; const PMC: u32 = 0x7000_E400;
+const I2C5: u32 = 0x7000_D000; const PMC: u32 = 0x7000_E400;
 const MIPI_CAL: u32 = 0x700E_3000;
 
 const PHYS_W: usize = 720; const PHYS_H: usize = 1280;
@@ -33,31 +33,23 @@ fn rd(addr: u32) -> u32 { unsafe { read_volatile(addr as *const u32) } }
 fn wr(addr: u32, val: u32) { unsafe { write_volatile(addr as *mut u32, val) } }
 fn wr_seq(base: u32, seq: &[(u16, u32)]) { for &(o, v) in seq { wr(base + o as u32, v); } }
 
-/// Bounded microsecond wait that exits fast if `TMRUS` is stationary (e.g. QEMU mock).
+/// Bounded microsecond wait calibrated for 408 MHz BPMP SCLK (never exits early on real silicon,
+/// while still breaking promptly if `TMRUS` is stationary on a mock/QEMU stub).
 fn usleep_fast(us: u32) {
     if us == 0 { return; }
     let start = rd(TMRUS);
     let (mut ticked, mut spins) = (false, 0u32);
-    let limit = us.saturating_mul(64).saturating_add(512);
+    let limit = us.saturating_mul(2048).saturating_add(65_536);
     while rd(TMRUS).wrapping_sub(start) < us {
         if rd(TMRUS) != start { ticked = true; }
         spins = spins.wrapping_add(1);
-        if (!ticked && spins >= 256) || spins >= limit { break; }
+        if (!ticked && spins >= 20_000) || spins >= limit { break; }
     }
 }
 
 fn i2c_load_cfg(base: u32) {
     wr(base + 0x8C, 0x25);
     for _ in 0..20 { if (rd(base + 0x8C) & 1) == 0 { break; } usleep_fast(1); }
-}
-
-fn i2c_init_bus(base: u32) {
-    wr(base + 0x6C, (5 << 16) | 1);
-    wr(base + 0x84, (9 << 16) | 3);
-    i2c_load_cfg(base);
-    for _ in 0..10 { if (rd(base + 0x68) & (1 << 11)) != 0 { break; } usleep_fast(25); }
-    let _ = rd(base + 0x88);
-    wr(base + 0x68, rd(base + 0x68));
 }
 
 fn i2c_write(base: u32, addr: u8, reg: u8, val: u8) {
@@ -168,32 +160,22 @@ const DC_VIDEO: &[(u16, u32)] = &[
 
 fn bringup_lcd_hw(fb_phys: u32) -> u8 {
     let t210 = ((rd(APB_MISC + 0x804) >> 4) & 0xF) < 2;
-    i2c_write(I2C5, 0x3C, 0x23, 0xD0);
-    for part in [18u32, 17u32] {
-        let bit = 1u32 << part;
-        if (rd(PMC + 0x38) & bit) == 0 {
-            wr(PMC + 0x30, (1 << 8) | part);
-            for _ in 0..5000 { if (rd(PMC + 0x38) & bit) != 0 { break; } usleep_fast(1); }
-        }
-        wr(PMC + 0x34, bit);
-    }
-    wr(CAR + 0x180, (4 << 29) | 3); wr(CAR + 0x124, (6 << 29) | 3); wr(CAR + 0x110, (6 << 29) | 4);
+    i2c_write(I2C5, 0x3C, 0x23, 0xD0); // MAX77620 LDO0 1.2V DSI AVDD
+    // Reset & enable HOST1X (PLLP/2.5) and DISP1/DSI/MIPI_CAL/DSIA_LP clocks cleanly
+    wr(CAR + 0x300, 1 << 28); wr(CAR + 0x324, 1 << 28);
+    wr(CAR + 0x180, (4 << 29) | 3); wr(CAR + 0x320, 1 << 28); usleep_fast(2); wr(CAR + 0x304, 1 << 28);
     wr(CAR + 0x30C, (1 << 24) | (1 << 16)); wr(CAR + 0x328, (1 << 24) | (1 << 16));
-    wr(CAR + 0x304, (1 << 28) | (1 << 27) | (1 << 17) | (1 << 12));
-    wr(CAR + 0x320, (1 << 28) | (1 << 27) | (1 << 17) | (1 << 12));
+    wr(CAR + 0x304, 1 << 27); wr(CAR + 0x320, 1 << 27);
     wr(CAR + 0x284, 1 << 17); wr(CAR + 0x66C, 10);
     wr(CAR + 0x448, 1 << 19); wr(CAR + 0x620, 10);
     wr(PMC + 0x1B8, 1 << 30); wr(PMC + 0x1C0, 1 << 30);
-    wr(PINMUX + 0xBC, 0x40); wr(PINMUX + 0xC0, 0x40);
     for o in [0x1D0u32, 0x1D4, 0x1FC, 0x200, 0x204] { wr(PINMUX + o, 0x04); }
 
+    // Enable LCD ±5.4V boost rails via GPIO_I0 | GPIO_I1 (Switch 1 has no I2C TPS65132)
     wr(GPIO + 0x200, rd(GPIO + 0x200) | 3); wr(GPIO + 0x210, rd(GPIO + 0x210) | 3);
-    wr(GPIO + 0x220, rd(GPIO + 0x220) | 1); usleep_fast(10_000);
     wr(GPIO + 0x220, rd(GPIO + 0x220) | 3); usleep_fast(10_000);
-    i2c_init_bus(I2C1);
-    i2c_write(I2C1, 0x3E, 0x00, 0x0E); i2c_write(I2C1, 0x3E, 0x01, 0x0E); i2c_write(I2C1, 0x3E, 0x03, 0x43);
     wr(GPIO + 0x504, rd(GPIO + 0x504) | 7); wr(GPIO + 0x514, rd(GPIO + 0x514) | 7);
-    wr(GPIO + 0x524, (rd(GPIO + 0x524) & !7) | 2);
+    wr(GPIO + 0x524, (rd(GPIO + 0x524) & !7) | 2); // V0=LOW (PWM), V1=HIGH (BL_EN), V2=LOW (RST)
 
     wr(MIPI_CAL + 0x60, 0); wr(MIPI_CAL + 0x58, 0);
     if !t210 { wr(APB_MISC + 0xAC0, 0); }
@@ -251,12 +233,18 @@ fn bringup_lcd_hw(fb_phys: u32) -> u8 {
     wr(DC0 + 0x2018, 0); wr(DC0 + 0x2020, 0); wr(DC0 + 0x1C00, 1 << 30);
     wr(DC0 + 0x00C8, 1 << 5); wr(DC0 + 0x0104, 0x0300); wr(DC0 + 0x0104, 0x0003);
 
-    i2c_write(I2C1, 0x36, 0x10, 0x05); i2c_write(I2C1, 0x36, 0x11, 0x00);
-    i2c_write(I2C1, 0x36, 0x18, 0x07); i2c_write(I2C1, 0x36, 0x19, 0xB4);
-    wr(PWM + 0x00, (1 << 31) | (180 << 16));
+    // Enable PWM0 backlight cleanly (relax BPMP SCLK around APB PWM clock enable; never touch MAX17050 0x36!)
+    let saved_sclk = rd(CAR + 0x028);
+    wr(CAR + 0x028, 0x2000_4444);
+    wr(CAR + 0x300, 1 << 17); wr(CAR + 0x324, 1 << 17);
+    wr(CAR + 0x110, (6 << 29) | 4); wr(CAR + 0x320, 1 << 17); usleep_fast(2); wr(CAR + 0x304, 1 << 17);
+    wr(CAR + 0x028, saved_sclk);
+    wr(PWM + 0x00, 1 << 31);
     wr(PINMUX + 0x1FC, (rd(PINMUX + 0x1FC) & !3) | 1);
     usleep_fast(2);
     wr(GPIO + 0x504, rd(GPIO + 0x504) & !1);
+    usleep_fast(35_000);
+    wr(PWM + 0x00, (1 << 31) | (180 << 16));
     vendor
 }
 

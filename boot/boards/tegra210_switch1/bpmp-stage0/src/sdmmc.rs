@@ -1,8 +1,9 @@
 //! Bare-metal Tegra210 `SDMMC1` (`0x700B_0000`) SDHCI microSD host driver for BPMP Stage-0.
 //!
-//! Performs Tegra210 vendor pad calibration (`0x100`/`0x114`/`0x1B0`/`0x1E0`/`0x1E4`/`0x1EC`)
-//! with APB_MISC fallback, proper SD power-on clock stabilization before `CMD0`, and `CMD17`/`CMD18`
-//! + Auto-CMD12 multi-block PIO reads with strict `INT_BRR` clear-before-FIFO-drain ordering.
+//! Performs Tegra210 vendor pad calibration (`0x100`/`0x1AC`/`0x1E0`/`0x1E4`/`0x1EC`/`0x1F0`)
+//! with APB_MISC fallback, proper SD power-on clock stabilization before `CMD0`, `CMD6` High-Speed
+//! 50 MHz negotiation with safe fallback to 24.7 MHz Default Speed, and `CMD17`/`CMD18` +
+//! Auto-CMD12 multi-block PIO reads with strict `INT_BRR` clear-before-FIFO-drain ordering.
 
 use crate::bringup::{
     BOOT_CFG, mmio_read8, mmio_read16, mmio_read32, mmio_write8, mmio_write16, mmio_write32,
@@ -10,6 +11,8 @@ use crate::bringup::{
 };
 
 const APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL: u32 = 0x7000_0A98;
+const CAR_CLK_SOURCE_SDMMC1: u32 = 0x150;
+const CAR_CLK_SRC_SDMMC1_HS50: u32 = 0x0000_000E; // PLLP_OUT0 / 8 = 51 MHz
 
 // Standard SDHCI register offsets
 const SDHCI_BLK_SIZE: u32 = 0x04;
@@ -29,14 +32,15 @@ const SDHCI_INT_STATUS: u32 = 0x30;
 const SDHCI_INT_ST_EN: u32 = 0x34;
 const SDHCI_INT_SIG_EN: u32 = 0x38;
 
-// Tegra210 SDHCI vendor registers (`sdmmc_driver.c`)
+// Tegra210 SDHCI vendor registers (`sdmmc_t210.h`)
 const SDHCI_TEGRA_VENCLKCTL: u32 = 0x100;
 const SDHCI_TEGRA_VENSYSCTL: u32 = 0x104;
-const SDHCI_TEGRA_VENIOTRIMCTL: u32 = 0x114;
-const SDHCI_TEGRA_IOSPARE: u32 = 0x1B0;
+const SDHCI_TEGRA_VENIOTRIMCTL: u32 = 0x1AC;
+const SDHCI_TEGRA_VENTUNCTL0: u32 = 0x1C0;
 const SDHCI_TEGRA_SDMEMCMPPADCTL: u32 = 0x1E0;
 const SDHCI_TEGRA_AUTOCALCFG: u32 = 0x1E4;
 const SDHCI_TEGRA_AUTOCALSTS: u32 = 0x1EC;
+const SDHCI_TEGRA_IOSPARE: u32 = 0x1F0;
 
 const INT_CMD_DONE: u32 = 1 << 0;
 const INT_XFER_DONE: u32 = 1 << 1;
@@ -161,7 +165,67 @@ impl Sdmmc1 {
         sd.cmd(16, 512, 0x1A, false)?; // CMD16: block size 512
         mmio_write8(base + SDHCI_HOST_CTRL, if use_4bit { 0x02 } else { 0x00 });
         sd.set_clock(0x00); // 24.728 MHz Default Speed (SDHCI div=1, clock.c:884)
+        if use_4bit && BOOT_CFG.storage.max_khz >= 50_000 {
+            sd.try_enable_high_speed();
+        }
         Ok(sd)
+    }
+
+    fn switch_func_64(&self, arg: u32, out: &mut [u8; 64]) -> Result<(), &'static str> {
+        mmio_write16(self.base + SDHCI_BLK_SIZE, 64);
+        mmio_write16(self.base + SDHCI_BLK_CNT, 1);
+        mmio_write16(self.base + SDHCI_XFER_MODE, XFER_SINGLE_READ);
+        self.cmd(6, arg, 0x3A, true)?; // CMD6: SWITCH_FUNC (64-byte status block)
+        self.wait_int(INT_BRR, "SD CMD6 BRR")?;
+        // Clear INT_BRR BEFORE draining 16 FIFO words
+        mmio_write32(self.base + SDHCI_INT_STATUS, INT_BRR);
+        for i in 0..16usize {
+            let word = mmio_read32(self.base + SDHCI_DATA_PORT);
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        self.wait_int(INT_XFER_DONE, "SD CMD6 xfer")?;
+        mmio_write32(self.base + SDHCI_INT_STATUS, INT_CMD_DONE | INT_BRR | INT_XFER_DONE);
+        Ok(())
+    }
+
+    fn try_enable_high_speed(&self) {
+        let mut status = [0u8; 64];
+        // Mode 0 check: verify card reports High-Speed support & selectable Group 1 = 1
+        if self.switch_func_64(0x00FF_FFF1, &mut status).is_err()
+            || (status[13] & 0x02) == 0
+            || (status[16] & 0x0F) != 1
+        {
+            self.reset_cmd_dat();
+            let stale = mmio_read32(self.base + SDHCI_INT_STATUS);
+            if stale != 0 {
+                mmio_write32(self.base + SDHCI_INT_STATUS, stale);
+            }
+            return;
+        }
+        // Mode 1 switch: commit Group 1 = 1 (High-Speed 50 MHz)
+        if self.switch_func_64(0x80FF_FFF1, &mut status).is_err() || (status[16] & 0x0F) != 1 {
+            self.reset_cmd_dat();
+            let stale = mmio_read32(self.base + SDHCI_INT_STATUS);
+            if stale != 0 {
+                mmio_write32(self.base + SDHCI_INT_STATUS, stale);
+            }
+            return;
+        }
+        // Accepted: disable SDCLK, lock tap=4, enable HISPD, clock CAR to 51 MHz, re-enable SDCLK
+        let b = self.base;
+        mmio_write16(b + SDHCI_CLK_CTRL, mmio_read16(b + SDHCI_CLK_CTRL) & !0x0004);
+        mmio_write32(b + SDHCI_TEGRA_VENTUNCTL0, mmio_read32(b + SDHCI_TEGRA_VENTUNCTL0) & !(1 << 17));
+        let vc = (mmio_read32(b + SDHCI_TEGRA_VENCLKCTL) & !0x00FF_0000) | (4 << 16);
+        mmio_write32(b + SDHCI_TEGRA_VENCLKCTL, vc);
+        self.reset_cmd_dat();
+        mmio_write8(b + SDHCI_HOST_CTRL, mmio_read8(b + SDHCI_HOST_CTRL) | 0x04);
+        let _ = mmio_read16(b + SDHCI_CLK_CTRL);
+        if BOOT_CFG.car_base != 0 {
+            mmio_write32(BOOT_CFG.car_base as u32 + CAR_CLK_SOURCE_SDMMC1, CAR_CLK_SRC_SDMMC1_HS50);
+            usleep(2);
+        }
+        self.set_clock(0x00); // 51 MHz SD clock (PLLP_OUT0 / 8, SDHCI div=1)
+        usleep(10);
     }
 
     fn wait_int(&self, flag: u32, err: &'static str) -> Result<(), &'static str> {

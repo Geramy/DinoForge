@@ -24,6 +24,16 @@ impl FsIoState {
 
 pub(crate) static FS_IO_STATE: SpinLock<FsIoState> = SpinLock::new(FsIoState::new());
 
+#[inline]
+pub(crate) fn try_lock_fs_io<'a>() -> Option<crate::sync::SpinLockGuard<'a, FsIoState>> {
+    FS_IO_STATE.try_lock()
+}
+
+#[inline]
+pub(crate) fn lock_fs_io<'a>() -> crate::sync::SpinLockGuard<'a, FsIoState> {
+    FS_IO_STATE.lock()
+}
+
 pub(crate) fn set_fs_mount(dinofs: Option<DinoFs>, devices_ptr: usize) {
     let mut fs_io = FS_IO_STATE.lock();
     fs_io.dinofs = dinofs;

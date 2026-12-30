@@ -1,4 +1,5 @@
 use crate::DriverMeta;
+use crate::power_crtp::{ClockDomain, record_driver_activity};
 use core::marker::PhantomData;
 use kernel_hal::{DmaCoherency, HalError, VirtAddr};
 use kernel_net::nic::{NetDevice, NicOffloads};
@@ -97,6 +98,7 @@ impl<H: NetHw, D: DmaCoherency> NetDevice for NetEngine<H, D> {
         if frame.is_empty() || frame.len() > H::MAX_MTU + 18 {
             return Err(HalError::InvalidAlignment);
         }
+        record_driver_activity(ClockDomain::Bus, frame.len() as u32, 1);
         D::clean_for_device(VirtAddr::new(frame.as_ptr() as u64), frame.len());
         self.hw.hw_tx_frame(frame)?;
         self.tx_packets = self.tx_packets.saturating_add(1);
@@ -106,6 +108,7 @@ impl<H: NetHw, D: DmaCoherency> NetDevice for NetEngine<H, D> {
     fn rx_poll(&mut self, out: &mut [u8]) -> Result<Option<usize>, HalError> {
         let res = self.hw.hw_rx_poll(out)?;
         if let Some(n) = res {
+            record_driver_activity(ClockDomain::Bus, n as u32, 1);
             D::invalidate_from_device(VirtAddr::new(out.as_ptr() as u64), n);
             self.rx_packets = self.rx_packets.saturating_add(1);
         }

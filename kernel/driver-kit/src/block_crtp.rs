@@ -1,4 +1,5 @@
 use crate::DriverMeta;
+use crate::power_crtp::{ClockDomain, record_driver_activity};
 use core::marker::PhantomData;
 use kernel_hal::{BlockDevice, DmaCoherency, HalError, VirtAddr};
 
@@ -36,6 +37,13 @@ pub trait BlockHw: DriverMeta {
     }
     fn hw_write_boot_log_mirror(&mut self, _bytes: &[u8]) -> bool {
         false
+    }
+    fn hw_set_clock_khz(&mut self, target_khz: u32) -> Result<u32, HalError> {
+        Ok(target_khz)
+    }
+    fn hw_set_clock_gated(&mut self, _gated: bool) {}
+    fn hw_current_clock_khz(&self) -> u32 {
+        0
     }
 
     /// Optional virtual address of the controller's real DMA bounce buffer (if the leaf copies
@@ -169,6 +177,7 @@ impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
         if ssz == 0 || buf.len() < ssz || lba >= self.hw.hw_sector_count() {
             return Err(HalError::InvalidAlignment);
         }
+        record_driver_activity(ClockDomain::Storage, ssz as u32, 1);
         self.hw.hw_read_sector_with_dma::<D>(lba, buf)?;
         self.reads = self.reads.saturating_add(1);
         Ok(())
@@ -179,6 +188,7 @@ impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
         if ssz == 0 || buf.len() < ssz || lba >= self.hw.hw_sector_count() {
             return Err(HalError::InvalidAlignment);
         }
+        record_driver_activity(ClockDomain::Storage, ssz as u32, 1);
         self.hw.hw_write_sector_with_dma::<D>(lba, buf)?;
         self.writes = self.writes.saturating_add(1);
         Ok(())
@@ -196,6 +206,11 @@ impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
         if lba.saturating_add(sectors) > self.hw.hw_sector_count() {
             return Err(HalError::InvalidAlignment);
         }
+        record_driver_activity(
+            ClockDomain::Storage,
+            buf.len().min(u32::MAX as usize) as u32,
+            sectors.min(u16::MAX as u64) as u16,
+        );
         self.hw.hw_read_sectors_with_dma::<D>(lba, buf)?;
         self.reads = self.reads.saturating_add(sectors);
         Ok(())
@@ -213,6 +228,11 @@ impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
         if lba.saturating_add(sectors) > self.hw.hw_sector_count() {
             return Err(HalError::InvalidAlignment);
         }
+        record_driver_activity(
+            ClockDomain::Storage,
+            buf.len().min(u32::MAX as usize) as u32,
+            sectors.min(u16::MAX as u64) as u16,
+        );
         self.hw.hw_write_sectors_with_dma::<D>(lba, buf)?;
         self.writes = self.writes.saturating_add(sectors);
         Ok(())
@@ -228,5 +248,17 @@ impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
 
     fn write_boot_log_mirror(&mut self, bytes: &[u8]) -> bool {
         self.hw.hw_write_boot_log_mirror(bytes)
+    }
+
+    fn set_clock_khz(&mut self, target_khz: u32) -> Result<u32, HalError> {
+        self.hw.hw_set_clock_khz(target_khz)
+    }
+
+    fn set_clock_gated(&mut self, gated: bool) {
+        self.hw.hw_set_clock_gated(gated);
+    }
+
+    fn current_clock_khz(&self) -> u32 {
+        self.hw.hw_current_clock_khz()
     }
 }

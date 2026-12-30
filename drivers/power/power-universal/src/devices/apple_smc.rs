@@ -12,12 +12,13 @@
 
 use crate::profiles::APPLE_M5_MAX_DUAL_FAN_CURVE;
 use kernel_driver_kit::power_crtp::{
-    BACKLIGHT_MAX, BatteryTelemetry, PowerChipDescriptor, PowerEngine, PowerHw, PowerTransport,
-    SystemPowerMode, ThermalZone,
+    BACKLIGHT_MAX, BatteryTelemetry, ClockDomain, PowerChipDescriptor, PowerEngine, PowerHw,
+    PowerTransport, SystemPowerMode, ThermalZone,
 };
 use kernel_driver_kit::rtkit_crtp::{RtkitMailbox, RtkitMsg};
 use kernel_driver_kit::{DriverKind, DriverMeta};
 use kernel_hal::HalError;
+use runtime_abi::DramOppTable;
 
 /// Apple Silicon SMC RTKit application endpoint (`0x20`).
 pub const SMC_RTKIT_EP: u8 = 0x20;
@@ -36,6 +37,17 @@ pub const SMC_KEY_F0TG: [u8; 4] = *b"F0Tg";
 pub const SMC_KEY_F1TG: [u8; 4] = *b"F1Tg";
 pub const SMC_KEY_TC0P: [u8; 4] = *b"TC0P";
 pub const SMC_KEY_LKSB: [u8; 4] = *b"LKSB";
+/// Apple Silicon SMC/PMGR DVFS target keys (`CPUp` P/E cluster, `MCCd` MCC/DCS DRAM, `GPUp` AGX).
+pub const SMC_KEY_CPUP: [u8; 4] = *b"CPUp";
+pub const SMC_KEY_MCCD: [u8; 4] = *b"MCCd";
+pub const SMC_KEY_GPUP: [u8; 4] = *b"GPUp";
+
+pub const APPLE_CPU_MIN_KHZ: u32 = 600_000;
+pub const APPLE_CPU_MAX_KHZ: u32 = 4_500_000;
+pub const APPLE_DRAM_MIN_KHZ: u32 = 800_000;
+pub const APPLE_DRAM_MAX_KHZ: u32 = 4_266_000;
+pub const APPLE_GPU_MIN_KHZ: u32 = 338_000;
+pub const APPLE_GPU_MAX_KHZ: u32 = 1_620_000;
 
 /// Converts a 4-byte ASCII SMC FourCC key into its big-endian `u32` wire representation.
 #[inline]
@@ -93,6 +105,10 @@ pub struct AppleSmcHw {
     next_tag: u8,
     shmem: [u8; 16],
     active_mode: SystemPowerMode,
+    dram_opp_table: Option<DramOppTable>,
+    cpu_freq_khz: u32,
+    dram_freq_khz: u32,
+    gpu_freq_khz: u32,
     charger_inhibited: bool,
     active_charge_limit_watts: u16,
     active_backlight: u16,
@@ -119,6 +135,10 @@ impl AppleSmcHw {
             next_tag: 1,
             shmem: [0u8; 16],
             active_mode: SystemPowerMode::Balanced,
+            dram_opp_table: None,
+            cpu_freq_khz: 2_400_000,
+            dram_freq_khz: 3_200_000,
+            gpu_freq_khz: 1_000_000,
             charger_inhibited: false,
             active_charge_limit_watts: 140,
             active_backlight: 2048,
@@ -191,6 +211,10 @@ impl AppleSmcHw {
     pub const fn charger_inhibited(&self) -> bool {
         self.charger_inhibited
     }
+
+    pub const fn cpu_freq_khz(&self) -> u32 { self.cpu_freq_khz }
+    pub const fn dram_freq_khz(&self) -> u32 { self.dram_freq_khz }
+    pub const fn gpu_freq_khz(&self) -> u32 { self.gpu_freq_khz }
 
     pub fn set_battery_telemetry(&mut self, battery: BatteryTelemetry) {
         self.battery = battery;
@@ -308,6 +332,56 @@ impl PowerHw for AppleSmcHw {
         self.write_key(SMC_KEY_F0TG, &(rpm0 as f32).to_le_bytes())?;
         self.write_key(SMC_KEY_F1TG, &(rpm1 as f32).to_le_bytes())?;
         Ok(rpm0)
+    }
+
+    fn hw_set_domain_freq_khz(
+        &mut self,
+        domain: ClockDomain,
+        target_khz: u32,
+    ) -> Result<u32, HalError> {
+        match domain {
+            ClockDomain::Cpu => {
+                let clamped = target_khz.clamp(APPLE_CPU_MIN_KHZ, APPLE_CPU_MAX_KHZ);
+                self.write_key(SMC_KEY_CPUP, &(clamped / 1000).to_le_bytes())?;
+                self.cpu_freq_khz = clamped;
+                Ok(clamped)
+            }
+            ClockDomain::DramEmc => {
+                let applied = if let Some(table) = self.dram_opp_table {
+                    let Some((_, entry)) = table.select_for_target(target_khz, true) else {
+                        return Ok(self.dram_freq_khz);
+                    };
+                    if !entry.is_usable() {
+                        return Ok(self.dram_freq_khz);
+                    }
+                    entry.freq_khz
+                } else {
+                    target_khz.clamp(APPLE_DRAM_MIN_KHZ, APPLE_DRAM_MAX_KHZ)
+                };
+                self.write_key(SMC_KEY_MCCD, &(applied / 1000).to_le_bytes())?;
+                self.dram_freq_khz = applied;
+                Ok(applied)
+            }
+            ClockDomain::Gpu => {
+                let clamped = target_khz.clamp(APPLE_GPU_MIN_KHZ, APPLE_GPU_MAX_KHZ);
+                self.write_key(SMC_KEY_GPUP, &(clamped / 1000).to_le_bytes())?;
+                self.gpu_freq_khz = clamped;
+                Ok(clamped)
+            }
+            _ => Ok(target_khz),
+        }
+    }
+
+    fn hw_load_dram_opp_table(&mut self, table: &DramOppTable) {
+        if !table.is_valid() {
+            return;
+        }
+        self.dram_opp_table = Some(*table);
+        if let Some(active) = table.active_entry()
+            && active.is_usable()
+        {
+            self.dram_freq_khz = active.freq_khz;
+        }
     }
 }
 

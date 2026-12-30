@@ -3,6 +3,7 @@
 mod core;
 mod devices_gfx;
 mod nr;
+mod power;
 mod sec_sys;
 
 pub use self::core::{
@@ -37,6 +38,7 @@ pub use devices_gfx::{
     WindowPresentMsg,
 };
 pub use nr::{Errno, SyscallNr};
+pub use power::PowerStateAbi;
 pub use sec_sys::{
     InputEventAbi, PERM_KIND_AUDIO, PERM_KIND_CAMERA, PERM_KIND_DEVICE, PERM_KIND_LISTEN,
     PERM_KIND_NET, PERM_KIND_PATH, PERM_KIND_SYSCONFIG, PERM_OP_ALLOW, PERM_OP_DENY,

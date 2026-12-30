@@ -14,16 +14,18 @@
 //! Pure `#![no_std]`, zero `alloc`, zero `dyn`, zero `#[cfg(target_arch)]`.
 
 
+mod dvfs;
 mod proto;
 pub use proto::*;
 
 use kernel_driver_kit::mmio::MmioRegion;
 use kernel_driver_kit::power_crtp::{
-    BatteryTelemetry, HapticEffect, PowerChipDescriptor, PowerEngine, PowerHw,
+    BatteryTelemetry, ClockDomain, HapticEffect, PowerChipDescriptor, PowerEngine, PowerHw,
     PowerTransport, SystemPowerMode, ThermalZone,
 };
 use kernel_driver_kit::{DriverKind, DriverMeta};
 use kernel_hal::HalError;
+use runtime_abi::DramOppTable;
 
 /// Concrete CRTP Qualcomm PMIC GLink device engine.
 pub type QcomPmicPowerDevice = PowerEngine<QcomPmicPowerHw>;
@@ -34,6 +36,10 @@ pub struct QcomPmicPowerHw {
     mmio: Option<MmioRegion>,
     mmio_base: u64,
     active_mode: SystemPowerMode,
+    dram_opp_table: Option<DramOppTable>,
+    cpu_freq_khz: u32,
+    dram_freq_khz: u32,
+    gpu_freq_khz: u32,
     active_charge_limit_watts: u16,
     active_charge_limit_ma: u32,
     charger_enabled: bool,
@@ -67,6 +73,10 @@ impl QcomPmicPowerHw {
                 None => 0,
             },
             active_mode: SystemPowerMode::Balanced,
+            dram_opp_table: None,
+            cpu_freq_khz: variant.cpu_khz_range().0,
+            dram_freq_khz: variant.dram_khz_range().0,
+            gpu_freq_khz: variant.gpu_khz_range().0,
             active_charge_limit_watts: max_w,
             active_charge_limit_ma: variant.watts_to_charger_ma(max_w),
             charger_enabled: true,
@@ -149,6 +159,10 @@ impl QcomPmicPowerHw {
     pub const fn last_haptic_vmax(&self) -> u8 {
         self.last_haptic_vmax
     }
+
+    pub const fn cpu_freq_khz(&self) -> u32 { self.cpu_freq_khz }
+    pub const fn dram_freq_khz(&self) -> u32 { self.dram_freq_khz }
+    pub const fn gpu_freq_khz(&self) -> u32 { self.gpu_freq_khz }
 
     pub fn glink_log(&self) -> &[PmicGlinkPacket] {
         let len = self.glink_tx_count.min(GLINK_TX_LOG_CAP);
@@ -327,6 +341,18 @@ impl PowerHw for QcomPmicPowerHw {
             m.write8(QPNP_HAP_REG_PLAY_TRIG, QPNP_HAP_PLAY_BIT);
         }
         Ok(())
+    }
+
+    fn hw_set_domain_freq_khz(
+        &mut self,
+        domain: ClockDomain,
+        target_khz: u32,
+    ) -> Result<u32, HalError> {
+        self.set_domain_freq_inner(domain, target_khz)
+    }
+
+    fn hw_load_dram_opp_table(&mut self, table: &DramOppTable) {
+        self.load_dram_opp_table_inner(table);
     }
 }
 

@@ -16,7 +16,7 @@ pub(crate) use live_api::{
 pub use live::LiveReclaimStats;
 pub use live_api::{
     live_reclaim_stats, reset_live_reclaim_for_test, set_live_reclaim_policy,
-    test_tamper_live_swap_slab,
+    set_live_reclaim_power_mode, test_tamper_live_swap_slab,
 };
 pub use pass::execute_reclaim_pass;
 pub use planner::plan_reclaim_order;

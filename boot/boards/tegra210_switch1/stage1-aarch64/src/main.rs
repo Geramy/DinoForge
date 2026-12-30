@@ -26,7 +26,7 @@ use boot_board_tegra210_switch1::devices::fb_console::{
 use boot_board_tegra210_switch1::devices::regs::{
     APB_MISC_GP_HIDREV, UART_LSR, UART_LSR_THRE, UART_THR_RBR,
 };
-use boot_board_tegra210_switch1::{Tegra210Board, TegraAuxMmio};
+use boot_board_tegra210_switch1::{Tegra210Board, TegraAuxMmio, format_dram_opp_summary};
 use boot_stage_core::config::{
     BootDisplayConfig, BootMemoryTrainingConfig, BootPmicConfig, BootStageConfig,
     BootStorageConfig, BootStorageKind, SocRevision,
@@ -216,6 +216,11 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
     if let Some(fb) = report.framebuffer {
         attach_fb_console(fb.phys_base, false);
         early_log("[DINOBOOT-STAGE1] Display & SDMMC1 ready -> loading KERNEL.ELF\n");
+    }
+    if let Some(opp_table) = board.dram_opp_table() && FB_CONSOLE_READY.load(Ordering::Acquire) {
+        let mut line_buf = [0u8; 128];
+        let summary = format_dram_opp_summary(report.soc_rev, opp_table, &mut line_buf);
+        unsafe { (*FB_CONSOLE.0.get()).write_str(summary) };
     }
 
     let mut core = BootStageCore::new(board);

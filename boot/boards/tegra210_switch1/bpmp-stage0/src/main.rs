@@ -15,6 +15,7 @@ mod dram;
 mod entry;
 mod i2c;
 mod lcd;
+mod mbist;
 mod sd_load;
 mod sdmmc;
 
@@ -31,11 +32,11 @@ use sd_load::load_stage1_from_sd;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn bpmp_main() -> ! {
+    mbist::disconnect_rcm_usb();
+    let (soc_rev, strap_id) = detect_soc_and_strap();
+    bringup_base_clocks_and_resets(soc_rev);
     uart_init_and_banner();
 
-    bringup_base_clocks_and_resets();
-
-    let (soc_rev, strap_id) = detect_soc_and_strap();
     uart_puts("[DINOBOOT-BPMP] SoC=");
     uart_puts(soc_rev.as_str());
     uart_puts(" strap=0x");

@@ -1,5 +1,6 @@
 use crate::emitters::{DriverEmitter, MachineEmitPlan};
 use forge_manifest::MachineManifest;
+use std::fmt::Write as _;
 use std::path::Path;
 
 #[derive(Clone, Copy)]
@@ -83,6 +84,7 @@ impl DriverEmitter for AudioPowerEmitter {
         }
 
         if let Some((leaf, _)) = power_leaf {
+            plan.has_power_device = true;
             plan.add_dep(
                 "drv-power-universal",
                 repo_root.join("drivers/power/power-universal"),
@@ -169,4 +171,72 @@ fn resolve_power_leaf(manifest: &MachineManifest) -> Option<(PowerLeaf, Option<u
     } else {
         None
     }
+}
+
+/// Emits static (zero-`dyn`) `PlatformDevices` multi-domain DVFS and storage clock-gating methods
+/// on `MachineDevices` for `power0` and `boot_block_mut()`.
+pub(crate) fn write_dvfs_platform_methods(
+    out: &mut String,
+    has_power: bool,
+    has_boot_block: bool,
+) -> std::fmt::Result {
+    if has_power {
+        writeln!(
+            out,
+            "\n    fn set_power_mode(&mut self, mode: u8) -> Result<(), kernel_hal::HalError> {{\n\
+             \x20       self.power0.set_power_mode(kernel_driver_kit::power_crtp::SystemPowerMode::from_u8(mode))\n\
+             \x20   }}"
+        )?;
+    }
+    if has_power || has_boot_block {
+        let storage_arm = if has_boot_block {
+            "use kernel_hal::BlockDevice;\n\
+             \x20               match self.boot_block_mut() {\n\
+             \x20                   Some(blk) => blk.set_clock_khz(target_khz),\n\
+             \x20                   None => Ok(target_khz),\n\
+             \x20               }"
+        } else {
+            "Ok(target_khz)"
+        };
+        let other_arm = if has_power {
+            "self.power0.set_domain_freq_khz(dom, target_khz)"
+        } else {
+            "let _ = dom;\n\
+             \x20               Ok(target_khz)"
+        };
+        writeln!(
+            out,
+            "\n    fn set_domain_freq_khz(&mut self, domain: u8, target_khz: u32) -> Result<u32, kernel_hal::HalError> {{\n\
+             \x20       match kernel_driver_kit::power_crtp::ClockDomain::from_u8(domain) {{\n\
+             \x20           Some(kernel_driver_kit::power_crtp::ClockDomain::Storage) => {{\n\
+             \x20               {storage_arm}\n\
+             \x20           }}\n\
+             \x20           Some(dom) => {{\n\
+             \x20               {other_arm}\n\
+             \x20           }}\n\
+             \x20           None => Err(kernel_hal::HalError::Unsupported),\n\
+             \x20       }}\n\
+             \x20   }}"
+        )?;
+    }
+    if has_boot_block {
+        writeln!(
+            out,
+            "\n    fn set_storage_clock_gated(&mut self, gated: bool) {{\n\
+             \x20       use kernel_hal::BlockDevice;\n\
+             \x20       if let Some(blk) = self.boot_block_mut() {{\n\
+             \x20           blk.set_clock_gated(gated);\n\
+             \x20       }}\n\
+             \x20   }}"
+        )?;
+    }
+    if has_power {
+        writeln!(
+            out,
+            "\n    fn load_dram_opp_table(&mut self, table: &runtime_abi::DramOppTable) {{\n\
+             \x20       self.power0.load_dram_opp_table(table);\n\
+             \x20   }}"
+        )?;
+    }
+    Ok(())
 }

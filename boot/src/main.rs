@@ -14,11 +14,12 @@ use dinoforge_boot::paging_riscv64;
 #[cfg(target_arch = "x86_64")]
 mod paging_x86_64;
 
-use dinoforge_boot::{elf, kernel_sig};
+use dinoforge_boot::{dram_opp, elf, kernel_sig};
 use efi_console::{serial_init, serial_str};
 use efi_fs::{alloc_pages, compute_boot_volume_guid, read_esp_file, try_chainload_reforge};
 use efi_hw::{
-    compute_hw_fingerprint, find_firmware_table, parse_manifest_fingerprint, query_gop,
+    compute_hw_fingerprint, find_firmware_table, find_smbios_max_memory_mts,
+    parse_manifest_fingerprint, probe_cpu_vendor_bytes, query_gop,
 };
 use efi_paging::{
     copy_exit_regions, map_hhdm_and_framebuffer, map_kernel_segments, stage_boot_handoffs,
@@ -235,7 +236,25 @@ fn boot_inner(image_handle: Handle, system_table: *mut efi::SystemTable) -> Resu
     }
     max_phys = (max_phys + 0x1f_ffff) & !0x1f_ffff;
 
-    stage_boot_handoffs(image_handle, bs, &mut pt, usable_ram_bytes, &verify_outcome)?;
+    let dram_opp_phys = alloc_pages(bs, runtime_abi::DRAM_OPP_HANDOFF_PAGES)?;
+    let cpu_vendor = probe_cpu_vendor_bytes();
+    let smbios_mts = find_smbios_max_memory_mts(st);
+    let dram_platform = dram_opp::classify_uefi_dram_platform(&cpu_vendor, machine_toml_bytes);
+    let ram_size_mb = (usable_ram_bytes / (1024 * 1024)).min(u32::MAX as u64) as u32;
+    let dram_table = dram_opp::build_uefi_dram_opp_table(dram_platform, ram_size_mb, smbios_mts);
+    unsafe {
+        runtime_abi::write_raw_dram_opp_table(dram_opp_phys as *mut u8, &dram_table);
+    }
+
+    stage_boot_handoffs(
+        image_handle,
+        bs,
+        &mut pt,
+        usable_ram_bytes,
+        &verify_outcome,
+        dram_opp_phys,
+    )?;
+    serial_str("[boot] Staged UEFI DramOppTable (DFEMC001, mapped R--)\n");
     map_hhdm_and_framebuffer(&mut pt, max_phys, fb.as_ref(), mmap_buf_phys, count, desc_size)?;
 
     serial_str("[boot] Page tables built (identity + HHDM + higher-half ELF). Exiting UEFI...\n");
@@ -269,7 +288,7 @@ fn boot_inner(image_handle: Handle, system_table: *mut efi::SystemTable) -> Resu
     #[cfg(target_arch = "riscv64")]
     let (uart_base, uart_kind) = (0x1000_0000u64, EarlyUartKind::Ns16550Mmio);
 
-    let boot_info = BootInfo {
+    let mut boot_info = BootInfo {
         magic: BOOT_INFO_MAGIC,
         abi_version: BOOT_INFO_ABI_VERSION,
         struct_size: core::mem::size_of::<BootInfo>() as u32,
@@ -300,8 +319,10 @@ fn boot_inner(image_handle: Handle, system_table: *mut efi::SystemTable) -> Resu
         binpack_size: binpack_len,
         early_uart_base: uart_base,
         early_uart_kind: uart_kind,
-        _pad3: runtime_abi::BOOT_INFO_FLAG_BOOT_LOG,
+        _pad3: 0,
     };
+    boot_info.set_boot_log_handoff();
+    boot_info.set_dram_opp_handoff();
     unsafe {
         core::ptr::write(boot_info_phys as *mut BootInfo, boot_info);
     }

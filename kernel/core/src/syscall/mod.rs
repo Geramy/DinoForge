@@ -4,6 +4,7 @@ pub mod accel;
 pub mod fs;
 pub mod ipc;
 pub(crate) mod mm;
+pub mod power;
 pub(crate) mod proc;
 pub mod pty;
 pub mod sec_perm;
@@ -208,6 +209,11 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
         x if x == SyscallNr::FsChmod as u64 => fs::handle_fs_chmod::<P>(a0, a1, a2),
         x if x == SyscallNr::FsFcntl as u64 => fs::handle_fs_fcntl(a0, a1, a2),
         x if x == SyscallNr::FsSendFile as u64 => fs::handle_fs_sendfile::<A, P>(a0, a1, a2, a3),
+
+        // --- Multi-Domain DVFS & System Power Mode Syscalls ---
+        x if x == SyscallNr::PowerSetMode as u64 => power::handle_power_set_mode::<A, P>(a0),
+        x if x == SyscallNr::PowerGetState as u64 => power::handle_power_get_state::<A>(a0),
+        x if x == SyscallNr::DvfsVote as u64 => power::handle_dvfs_vote::<A>(a0, a1, a2),
 
         _ => Errno::NoSys as isize,
     }

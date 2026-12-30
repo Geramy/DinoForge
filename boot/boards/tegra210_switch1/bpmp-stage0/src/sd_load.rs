@@ -1,8 +1,9 @@
 //! Zero-alloc MBR/GPT/raw-VBR FAT32 Stage-1 loader over `Sdmmc1` for BPMP Stage-0.
 //!
 //! Loads `/EFI/DINOFORGE/STAGE1.BIN` directly from microSD into DRAM at `0x8008_0000` using a
-//! single 512-byte IRAM sector buffer (zero heap allocation), handles cluster sizes `spc = 1, 8, 64`
-//! cleanly via multi-block `CMD18`, and validates the ARM64 `ARMd` header.
+//! single 512-byte IRAM sector buffer (zero heap allocation), handles any legal FAT32 cluster size
+//! (`spc = 1, 2, 4, 8, 16, 32, 64, 128`) and any MBR/GPT/raw-VBR layout via multi-block `CMD18`,
+//! and validates the ARM64 `ARMd` header.
 
 use crate::bringup::{BOOT_CFG, mmio_read32};
 use crate::sdmmc::Sdmmc1;
@@ -48,6 +49,7 @@ fn parse_bpb(sec: &[u8; 512], part_lba: u32) -> Option<Fat32> {
     let root = le32(sec, 44) & 0x0FFF_FFFF;
     if le16(sec, 11) != 512
         || spc == 0
+        || spc > 128
         || !spc.is_power_of_two()
         || nfats == 0
         || le16(sec, 17) != 0
@@ -72,23 +74,38 @@ fn find_gpt_fat32(sd: &Sdmmc1, sec: &mut [u8; 512]) -> Result<Option<Fat32>, &'s
         return Ok(None);
     }
     let per_sec = 512 / esz;
-    let mut cand = 0u32;
+    let (mut esp_lbas, mut basic_lbas, mut other_lbas) = ([0u32; 4], [0u32; 4], [0u32; 4]);
+    let (mut n_esp, mut n_basic, mut n_other) = (0usize, 0usize, 0usize);
     for idx in 0..num {
         if (idx % per_sec) == 0 {
-            sd.read_sector(entries_lba + (idx / per_sec), sec)?;
+            sd.read_sector(entries_lba.wrapping_add(idx / per_sec), sec)?;
         }
         let off = ((idx % per_sec) * esz) as usize;
         let guid = &sec[off..off + 16];
-        if (guid == GPT_GUID_ESP || guid == GPT_GUID_BASIC) && le32(sec, off + 32) != 0 {
-            cand = le32(sec, off + 32);
-            break;
+        let start = le32(sec, off + 32);
+        if start == 0 || guid.iter().all(|&b| b == 0) {
+            continue;
+        }
+        if guid == GPT_GUID_ESP && n_esp < esp_lbas.len() {
+            esp_lbas[n_esp] = start;
+            n_esp += 1;
+        } else if guid == GPT_GUID_BASIC && n_basic < basic_lbas.len() {
+            basic_lbas[n_basic] = start;
+            n_basic += 1;
+        } else if n_other < other_lbas.len() {
+            other_lbas[n_other] = start;
+            n_other += 1;
         }
     }
-    if cand == 0 {
-        return Ok(None);
+    for group in [&esp_lbas[..n_esp], &basic_lbas[..n_basic], &other_lbas[..n_other]] {
+        for &lba in group {
+            sd.read_sector(lba, sec)?;
+            if let Some(fs) = parse_bpb(sec, lba) {
+                return Ok(Some(fs));
+            }
+        }
     }
-    sd.read_sector(cand, sec)?;
-    Ok(parse_bpb(sec, cand))
+    Ok(None)
 }
 
 fn find_fat32(sd: &Sdmmc1, sec: &mut [u8; 512]) -> Result<Fat32, &'static str> {
@@ -101,23 +118,27 @@ fn find_fat32(sd: &Sdmmc1, sec: &mut [u8; 512]) -> Result<Fat32, &'static str> {
         return Err("missing MBR 0x55AA");
     }
     let mut is_gpt = false;
-    let mut mbr_lbas = [0u32; 4];
+    let (mut prio_lbas, mut other_lbas) = ([0u32; 4], [0u32; 4]);
     for i in 0..4usize {
         let p = 446 + i * 16;
+        let lba = le32(sec, p + 8);
         match sec[p + 4] {
+            0x00 => {}
             0xEE => is_gpt = true,
-            0x0B | 0x0C | 0x0E | 0xEF => mbr_lbas[i] = le32(sec, p + 8),
-            _ => {}
+            0x0B | 0x0C | 0x0E | 0xEF => prio_lbas[i] = lba,
+            _ => other_lbas[i] = lba,
         }
     }
     if is_gpt && let Some(fs) = find_gpt_fat32(sd, sec)? {
         return Ok(fs);
     }
-    for &lba in &mbr_lbas {
-        if lba != 0 {
-            sd.read_sector(lba, sec)?;
-            if let Some(fs) = parse_bpb(sec, lba) {
-                return Ok(fs);
+    for group in [&prio_lbas, &other_lbas] {
+        for &lba in group {
+            if lba != 0 {
+                sd.read_sector(lba, sec)?;
+                if let Some(fs) = parse_bpb(sec, lba) {
+                    return Ok(fs);
+                }
             }
         }
     }
@@ -146,7 +167,7 @@ fn match_sfn(raw: &[u8], target: &[u8]) -> bool {
 
 impl Fat32 {
     fn cluster_lba(&self, c: u32) -> u32 {
-        self.data_lba + (c - 2).wrapping_mul(self.spc)
+        self.data_lba.wrapping_add((c - 2).wrapping_mul(self.spc))
     }
 
     fn next_cluster(&self, sd: &Sdmmc1, sec: &mut [u8; 512], c: u32) -> Result<Option<u32>, &'static str> {
@@ -215,13 +236,13 @@ impl Fat32 {
             let full = ((e.size - off) >> 9).min(self.spc);
             let lba = self.cluster_lba(cluster);
             if full > 0 {
-                sd.read_sectors_dram(lba, full as u16, dst_phys + off)?;
+                sd.read_sectors_dram(lba, full as u16, dst_phys.wrapping_add(off))?;
                 off += full << 9;
             }
             if off < e.size && full < self.spc {
                 let tail = (e.size - off) as usize;
-                sd.read_sector(lba + full, sec)?;
-                let dst = (dst_phys + off) as *mut u8;
+                sd.read_sector(lba.wrapping_add(full), sec)?;
+                let dst = dst_phys.wrapping_add(off) as *mut u8;
                 for (i, &b) in sec[..tail].iter().enumerate() {
                     unsafe { core::ptr::write_volatile(dst.add(i), b) };
                 }

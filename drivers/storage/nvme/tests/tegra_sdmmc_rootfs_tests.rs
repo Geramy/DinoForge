@@ -54,6 +54,7 @@ impl BlockDevice for MemBlock {
 enum XferDir {
     None,
     Read,
+    ReadCmd6,
     Write,
 }
 
@@ -68,18 +69,27 @@ struct MockSdhciController {
     response0: u32,
     present_state: u32,
     host_ctrl: u8,
+    host_ctrl2: u16,
     pwr_ctrl: u8,
     clk_ctrl: u16,
     timeout_ctrl: u8,
     int_status: u32,
     int_enable: u32,
     int_sig_enable: u32,
+    ven_clk_ctrl: u32,
+    ven_tuning_ctrl0: u32,
+    ven_tuning_ctrl1: u32,
     xfer_dir: XferDir,
     xfer_lba: u64,
     blocks_remaining: u16,
     fifo_word_idx: usize,
+    cmd6_status: [u8; 64],
     write_stage: [u8; 512],
     app_cmd_next: bool,
+    pub support_cmd6_hs: bool,
+    pub cmd6_switch_calls: Vec<u32>,
+    pub cmd19_count: usize,
+    pub cmd19_hw_tuned_tap: Option<u8>,
     pub write_count: usize,
     pub cmd18_count: usize,
     pub cmd25_count: usize,
@@ -113,18 +123,27 @@ impl MockSdhciController {
             } else {
                 0
             },
+            host_ctrl2: 0,
             pwr_ctrl: pwr,
             clk_ctrl: clk,
             timeout_ctrl: 0x0E,
             int_status: 0,
             int_enable: 0xFFFF_FFFF,
             int_sig_enable: 0,
+            ven_clk_ctrl: 0,
+            ven_tuning_ctrl0: 0,
+            ven_tuning_ctrl1: 0,
             xfer_dir: XferDir::None,
             xfer_lba: 0,
             blocks_remaining: 0,
             fifo_word_idx: 0,
+            cmd6_status: [0u8; 64],
             write_stage: [0u8; 512],
             app_cmd_next: false,
+            support_cmd6_hs: false,
+            cmd6_switch_calls: Vec::new(),
+            cmd19_count: 0,
+            cmd19_hw_tuned_tap: None,
             write_count: 0,
             cmd18_count: 0,
             cmd25_count: 0,
@@ -163,6 +182,40 @@ impl MockSdhciController {
             CMD6_SET_BUS_WIDTH if was_app => {
                 self.response0 = 0x0000_0920;
                 self.int_status |= SDHCI_INT_CMD_COMPLETE;
+            }
+            CMD6_SWITCH_FUNC => {
+                self.cmd6_switch_calls.push(self.argument);
+                if self.support_cmd6_hs {
+                    self.cmd6_status = [0u8; 64];
+                    // Max current = 200 mA (<= 800), Group 1 supports DS (bit 0) + HS (bit 1),
+                    // Group 1 selection reflects requested function (1 = HS).
+                    self.cmd6_status[0] = 0x00;
+                    self.cmd6_status[1] = 200;
+                    self.cmd6_status[13] = 0x03;
+                    self.cmd6_status[16] = (self.argument & 0x0F) as u8;
+                    self.xfer_dir = XferDir::ReadCmd6;
+                    self.blocks_remaining = 1;
+                    self.fifo_word_idx = 0;
+                    self.present_state |= SDHCI_PRESENT_DAT_INHIBIT;
+                    self.response0 = 0x0000_0900;
+                    self.int_status |= SDHCI_INT_CMD_COMPLETE | SDHCI_INT_BRR;
+                } else {
+                    self.int_status |= SDHCI_INT_ERROR;
+                }
+            }
+            CMD19_SEND_TUNING_BLOCK => {
+                self.cmd19_count += 1;
+                if let Some(target_tap) = self.cmd19_hw_tuned_tap {
+                    self.int_status |= SDHCI_INT_BRR;
+                    if self.cmd19_count >= 16 {
+                        self.ven_clk_ctrl =
+                            (self.ven_clk_ctrl & 0xFF00_FFFF) | ((target_tap as u32) << 16);
+                        self.host_ctrl2 =
+                            (self.host_ctrl2 & !SDHCI_CTRL2_EXEC_TUNING) | SDHCI_CTRL2_TUNED_CLK;
+                    }
+                } else {
+                    self.int_status |= SDHCI_INT_ERROR;
+                }
             }
             CMD3_SEND_RELATIVE_ADDR => {
                 self.response0 = 0x0001_0000;
@@ -240,6 +293,11 @@ impl SdhciBus for MockSdhciController {
                     self.int_status = 0;
                     self.xfer_dir = XferDir::None;
                     self.present_state = SDHCI_PRESENT_CARD_INSERTED;
+                } else if (val & (SDHCI_RESET_CMD | SDHCI_RESET_DAT)) != 0 {
+                    self.xfer_dir = XferDir::None;
+                    self.blocks_remaining = 0;
+                    self.present_state &=
+                        !(SDHCI_PRESENT_CMD_INHIBIT | SDHCI_PRESENT_DAT_INHIBIT);
                 }
             }
             _ => {}
@@ -252,6 +310,7 @@ impl SdhciBus for MockSdhciController {
             SDHCI_BLK_COUNT => self.blk_count,
             SDHCI_TRANSFER_MODE => self.trns_mode,
             SDHCI_CLK_CTRL => self.clk_ctrl,
+            SDHCI_HOST_CTRL2 => self.host_ctrl2,
             _ => 0,
         }
     }
@@ -268,6 +327,7 @@ impl SdhciBus for MockSdhciController {
                     val & !SDHCI_CLK_INT_STABLE
                 };
             }
+            SDHCI_HOST_CTRL2 => self.host_ctrl2 = val,
             SDHCI_COMMAND => self.exec_cmd(val),
             _ => {}
         }
@@ -281,7 +341,31 @@ impl SdhciBus for MockSdhciController {
             SDHCI_INT_STATUS => self.int_status,
             SDHCI_INT_ENABLE => self.int_enable,
             SDHCI_INT_SIG_ENABLE => self.int_sig_enable,
+            TEGRA_SDMMC_VENDOR_CLOCK_CNTRL => self.ven_clk_ctrl,
+            TEGRA_SDMMC_VENDOR_TUNING_CTRL0 => self.ven_tuning_ctrl0,
+            TEGRA_SDMMC_VENDOR_TUNING_CTRL1 => self.ven_tuning_ctrl1,
             SDHCI_BUFFER_DATA => {
+                if self.xfer_dir == XferDir::ReadCmd6 && self.blocks_remaining > 0 {
+                    if (self.int_status & SDHCI_INT_BRR) != 0 {
+                        self.ordering_violations += 1;
+                    }
+                    let woff = self.fifo_word_idx * 4;
+                    let word = u32::from_le_bytes([
+                        self.cmd6_status[woff],
+                        self.cmd6_status[woff + 1],
+                        self.cmd6_status[woff + 2],
+                        self.cmd6_status[woff + 3],
+                    ]);
+                    self.fifo_word_idx += 1;
+                    if self.fifo_word_idx == 16 {
+                        self.fifo_word_idx = 0;
+                        self.blocks_remaining = 0;
+                        self.xfer_dir = XferDir::None;
+                        self.present_state &= !SDHCI_PRESENT_DAT_INHIBIT;
+                        self.int_status |= SDHCI_INT_XFER_COMPLETE;
+                    }
+                    return word;
+                }
                 if self.xfer_dir != XferDir::Read || self.blocks_remaining == 0 {
                     self.ordering_violations += 1;
                     return 0;
@@ -330,8 +414,13 @@ impl SdhciBus for MockSdhciController {
             SDHCI_ARGUMENT => self.argument = val,
             SDHCI_INT_ENABLE => self.int_enable = val,
             SDHCI_INT_SIG_ENABLE => self.int_sig_enable = val,
+            TEGRA_SDMMC_VENDOR_CLOCK_CNTRL => self.ven_clk_ctrl = val,
+            TEGRA_SDMMC_VENDOR_TUNING_CTRL0 => self.ven_tuning_ctrl0 = val,
+            TEGRA_SDMMC_VENDOR_TUNING_CTRL1 => self.ven_tuning_ctrl1 = val,
             SDHCI_INT_STATUS => {
-                if (val & SDHCI_INT_BRR) != 0 && self.xfer_dir == XferDir::Read {
+                if (val & SDHCI_INT_BRR) != 0
+                    && matches!(self.xfer_dir, XferDir::Read | XferDir::ReadCmd6)
+                {
                     if self.fifo_word_idx == 0 {
                         self.brr_clears_before_fifo += 1;
                     } else {
@@ -722,4 +811,453 @@ fn mbr_partition2_dinofs_mounts_at_lba_offset_without_touching_partition1() {
         .expect("read etc/part2-marker");
     assert_eq!(&out[..n], marker);
     assert_eq!(dev.hw.bus().ordering_violations, 0);
+}
+
+/// Builds a synthetic MBR + FAT32 disk image with configurable `spc` (sectors/cluster),
+/// MBR partition slot (`0..4`), MBR partition type byte, optional `ROOTFS.IMG` (2 disjoint
+/// extents), and optional preallocated `BOOT.LOG`.
+fn build_mbr_fat32_disk_ex(
+    spc: u8,
+    mbr_slot: usize,
+    mbr_ptype: u8,
+    rootfs_img: Option<&[u8]>,
+    boot_log_bytes: Option<usize>,
+) -> Vec<u8> {
+    let spc_usize = spc as usize;
+    let part1_lba: u32 = 2048;
+    let reserved: u16 = 32;
+    let num_fats: u8 = 2;
+    let fat_sz: u32 = 16;
+    // Ensure enough data clusters (up to cluster ~140) for spc up to 128.
+    let needed_data_sectors = 140 * spc_usize;
+    let part1_secs: u32 = (reserved as usize + (num_fats as usize) * (fat_sz as usize) + needed_data_sectors) as u32;
+    let total_sectors = part1_lba as usize + part1_secs as usize;
+    let mut disk = vec![0u8; total_sectors * 512];
+
+    // Optional dummy non-FAT32/non-DinoFS partition in slot 0 when FAT32 sits in another slot.
+    if mbr_slot != 0 {
+        disk[446 + 4] = 0x17;
+        disk[446 + 8..446 + 12].copy_from_slice(&64u32.to_le_bytes());
+        disk[446 + 12..446 + 16].copy_from_slice(&128u32.to_le_bytes());
+    }
+
+    let mbr_off = 446 + mbr_slot * 16;
+    disk[mbr_off + 4] = mbr_ptype;
+    disk[mbr_off + 8..mbr_off + 12].copy_from_slice(&part1_lba.to_le_bytes());
+    disk[mbr_off + 12..mbr_off + 16].copy_from_slice(&part1_secs.to_le_bytes());
+    disk[510] = 0x55;
+    disk[511] = 0xAA;
+
+    let vbr_off = (part1_lba as usize) * 512;
+    disk[vbr_off..vbr_off + 3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+    disk[vbr_off + 11..vbr_off + 13].copy_from_slice(&512u16.to_le_bytes());
+    disk[vbr_off + 13] = spc;
+    disk[vbr_off + 14..vbr_off + 16].copy_from_slice(&reserved.to_le_bytes());
+    disk[vbr_off + 16] = num_fats;
+    disk[vbr_off + 32..vbr_off + 36].copy_from_slice(&part1_secs.to_le_bytes());
+    disk[vbr_off + 36..vbr_off + 40].copy_from_slice(&fat_sz.to_le_bytes());
+    disk[vbr_off + 44..vbr_off + 48].copy_from_slice(&2u32.to_le_bytes());
+    disk[vbr_off + 510] = 0x55;
+    disk[vbr_off + 511] = 0xAA;
+
+    let fat_lba = part1_lba as usize + reserved as usize;
+    let data_lba = fat_lba + (num_fats as usize) * (fat_sz as usize);
+    let set_fat = |disk: &mut [u8], cluster: u32, val: u32| {
+        let off = fat_lba * 512 + (cluster as usize) * 4;
+        disk[off..off + 4].copy_from_slice(&val.to_le_bytes());
+    };
+    let cluster_off = |cluster: u32| -> usize {
+        (data_lba + (cluster as usize - 2) * spc_usize) * 512
+    };
+
+    set_fat(&mut disk, 0, 0x0FFF_FFF8);
+    set_fat(&mut disk, 1, 0x0FFF_FFFF);
+    set_fat(&mut disk, 2, 0x0FFF_FFFF); // /
+    set_fat(&mut disk, 3, 0x0FFF_FFFF); // /EFI
+    set_fat(&mut disk, 4, 0x0FFF_FFFF); // /EFI/DINOFORGE
+
+    let root_off = cluster_off(2);
+    write_short_entry(&mut disk[root_off..root_off + 32], b"EFI        ", 0x10, 3, 0);
+
+    let efi_off = cluster_off(3);
+    write_lfn_entry(&mut disk[efi_off..efi_off + 32], 0x41, "DINOFORGE", 0x5A);
+    write_short_entry(
+        &mut disk[efi_off + 32..efi_off + 64],
+        b"DINOFO~1   ",
+        0x10,
+        4,
+        0,
+    );
+
+    let df_off = cluster_off(4);
+    let mut entry_off = df_off;
+
+    if let Some(log_len) = boot_log_bytes {
+        let cluster_bytes = spc_usize * 512;
+        let log_clusters = log_len.div_ceil(cluster_bytes).max(1) as u32;
+        for i in 0..log_clusters {
+            let cl = 6 + i;
+            let next = if i + 1 < log_clusters {
+                cl + 1
+            } else {
+                0x0FFF_FFFF
+            };
+            set_fat(&mut disk, cl, next);
+        }
+        write_short_entry(
+            &mut disk[entry_off..entry_off + 32],
+            b"BOOT    LOG",
+            0x20,
+            6,
+            log_len as u32,
+        );
+        entry_off += 32;
+    }
+
+    if let Some(img) = rootfs_img {
+        let cluster_bytes = spc_usize * 512;
+        assert_eq!(img.len() % cluster_bytes, 0);
+        let num_clusters = (img.len() / cluster_bytes) as u32;
+        assert!(num_clusters >= 4);
+
+        let half = num_clusters / 2;
+        let mut chain: Vec<u32> = Vec::with_capacity(num_clusters as usize);
+        for i in 0..half {
+            chain.push(20 + i);
+        }
+        for i in 0..(num_clusters - half) {
+            chain.push(80 + i);
+        }
+        for (idx, &cl) in chain.iter().enumerate() {
+            let next = if idx + 1 < chain.len() {
+                chain[idx + 1]
+            } else {
+                0x0FFF_FFFF
+            };
+            set_fat(&mut disk, cl, next);
+            let dst = cluster_off(cl);
+            let src = idx * cluster_bytes;
+            disk[dst..dst + cluster_bytes].copy_from_slice(&img[src..src + cluster_bytes]);
+        }
+        write_short_entry(
+            &mut disk[entry_off..entry_off + 32],
+            b"ROOTFS  IMG",
+            0x20,
+            chain[0],
+            img.len() as u32,
+        );
+    }
+
+    disk
+}
+
+#[test]
+fn fat32_spc_32_64_128_and_nonstandard_mbr_ptype_mount_dinofs_and_boot_log() {
+    // Test spc=32 (16 KiB), spc=64 (32 KiB), and spc=128 (64 KiB) clusters, including
+    // non-standard MBR partition types (0x07, 0xDA) in non-zero MBR slots.
+    let cases: [(u8, usize, u8); 3] = [
+        (32, 0, 0x0C),
+        (64, 1, 0x07),
+        (128, 2, 0xDA),
+    ];
+
+    for (spc, mbr_slot, mbr_ptype) in cases {
+        let cluster_sectors = spc as usize;
+        // 4 clusters of DinoFS image -> fits 2 disjoint extents cleanly for spc=32/64/128.
+        let img_sectors = (cluster_sectors * 4).max(512);
+        let mut img_blk = MemBlock::new(img_sectors);
+        let mut orig_fs = DinoFs::format(&mut img_blk, 4).expect("format DinoFS");
+        let payload = format!("switch1-fat32-spc-{spc}-slot-{mbr_slot}-ptype-0x{mbr_ptype:02x}");
+        orig_fs
+            .write_file(&mut img_blk, "etc/spc-test", payload.as_bytes(), 0)
+            .expect("write etc/spc-test");
+
+        let sd_image = build_mbr_fat32_disk_ex(
+            spc,
+            mbr_slot,
+            mbr_ptype,
+            Some(&img_blk.data),
+            Some(65_536),
+        );
+        let total_sectors = (sd_image.len() / 512) as u64;
+        let mbr_snapshot = sd_image[0..512].to_vec();
+
+        let bus = MockSdhciController::new(sd_image, true);
+        let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+            open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, total_sectors);
+
+        assert_eq!(
+            dev.hw.backing_kind(),
+            RootfsBackingKind::Fat32Image,
+            "spc={spc} ptype=0x{mbr_ptype:02x}"
+        );
+        assert_eq!(dev.hw.backing().extent_count(), 2, "spc={spc}");
+        let log_ext = dev
+            .hw
+            .backing()
+            .boot_log_extent()
+            .expect("BOOT.LOG extent resolved");
+        assert_eq!(log_ext.sector_count, 128, "BOOT.LOG capped at 64 KiB");
+
+        // Mirror boot log to FAT32 BOOT.LOG and verify on-disk sector content.
+        let log_msg = b"[DINOBOOT-BPMP] ok\n[DINOBOOT-STAGE1] ok\n";
+        assert!(dev.write_boot_log_mirror(log_msg));
+        let log_phys_off = (log_ext.phys_lba as usize) * 512;
+        assert_eq!(
+            &dev.hw.bus().disk[log_phys_off..log_phys_off + log_msg.len()],
+            log_msg
+        );
+
+        // Mount real DinoFs and read back file across multi-sector clusters.
+        let mounted = DinoFs::mount(&mut dev).expect("mount DinoFS over high-spc FAT32");
+        let mut read_back = vec![0u8; payload.len()];
+        let n = mounted
+            .read_file(&mut dev, "etc/spc-test", &mut read_back)
+            .expect("read etc/spc-test");
+        assert_eq!(&read_back[..n], payload.as_bytes());
+        assert_eq!(&dev.hw.bus().disk[0..512], mbr_snapshot.as_slice());
+        assert_eq!(dev.hw.bus().ordering_violations, 0);
+    }
+}
+
+#[test]
+fn select_best_tuning_tap_picks_longest_window_midpoint_and_rejects_narrow_windows() {
+    let set_range = |bits: &mut [u32; 4], start: usize, end_inclusive: usize| {
+        for i in start..=end_inclusive {
+            bits[i / 32] |= 1u32 << (i % 32);
+        }
+    };
+
+    // Multiple passing windows: [4..=13] (len 10), [26..=55] (len 30, crosses u32 boundary), [100..=119] (len 20)
+    let mut multi = [0u32; 4];
+    set_range(&mut multi, 4, 13);
+    set_range(&mut multi, 26, 55);
+    set_range(&mut multi, 100, 119);
+    assert_eq!(select_best_tuning_tap(&multi, 128, 8), Some((40, 30)));
+
+    // Narrow window (len 7 < min_window 8) must be rejected; min_window 7 accepts it.
+    let mut narrow = [0u32; 4];
+    set_range(&mut narrow, 10, 16);
+    assert_eq!(select_best_tuning_tap(&narrow, 128, 8), None);
+    assert_eq!(select_best_tuning_tap(&narrow, 128, 7), Some((13, 7)));
+
+    // Passing window reaching exact upper bound 127.
+    let mut tail = [0u32; 4];
+    set_range(&mut tail, 112, 127);
+    assert_eq!(select_best_tuning_tap(&tail, 128, 8), Some((119, 16)));
+
+    // Empty bitmap always returns None.
+    assert_eq!(select_best_tuning_tap(&[0; 4], 128, 8), None);
+}
+
+#[test]
+fn tegra_sdmmc_inherits_stage1_uhs_sdr104_mode_and_tap_without_downgrading() {
+    let raw_disk = vec![0u8; 512 * 512];
+    let mut bus = MockSdhciController::new(raw_disk, true);
+    // Simulate Stage-1 having trained UHS-I SDR104 with TUNED_CLK=1 and venclkctl tap=0x2A.
+    bus.host_ctrl = SDHCI_HOST_4BIT;
+    bus.host_ctrl2 = SDHCI_CTRL2_VDD_180 | SDHCI_CTRL2_UHS_SDR104 | SDHCI_CTRL2_TUNED_CLK;
+    bus.ven_clk_ctrl = (0x02 << 24) | (0x2A << 16);
+
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 512);
+
+    assert!(dev.hw.is_live_card());
+    assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::UhsSdr104);
+    assert_eq!(dev.hw.tuned_tap(), 0x2A);
+    assert!(dev.hw.tuning_state().tuning_passed);
+    assert!(
+        dev.hw.bus().cmd6_switch_calls.is_empty(),
+        "must not issue CMD6 when inheriting tuned UHS-I SDR104"
+    );
+    assert_eq!(
+        dev.hw.bus().cmd19_count, 0,
+        "must not re-run CMD19 when Stage-1 already set TUNED_CLK"
+    );
+    // Verify diag_bits preserves compatibility while exposing speed_mode (bits 41..42) & tuned (bit 43).
+    let diag = dev.diag_bits();
+    assert_eq!((diag >> 40) & 1, 1);
+    assert_eq!((diag >> 41) & 0x3, SdmmcSpeedMode::UhsSdr104 as u64);
+    assert_eq!((diag >> 43) & 1, 1);
+    assert_eq!((diag >> 44) & 0xF, RootfsBackingKind::Raw as u64);
+
+    // Subsequent I/O continues cleanly at inherited SDR104 state.
+    let tx = vec![0x5Au8; 512];
+    dev.write_sector(10, &tx).expect("write at inherited SDR104");
+    let mut rx = vec![0u8; 512];
+    dev.read_sector(10, &mut rx).expect("read at inherited SDR104");
+    assert_eq!(rx, tx);
+    assert_eq!(dev.hw.bus().ordering_violations, 0);
+}
+
+#[test]
+fn tegra_sdmmc_negotiates_cmd6_high_speed_50mhz_and_falls_back_cleanly_on_rejection() {
+    // 1. Card supports CMD6 High-Speed 50 MHz on cold init.
+    let mut bus_hs = MockSdhciController::new(vec![0u8; 512 * 512], false);
+    bus_hs.support_cmd6_hs = true;
+    let mut dev_hs: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus_hs, 512);
+
+    assert_eq!(dev_hs.hw.speed_mode(), SdmmcSpeedMode::HighSpeed50);
+    assert_eq!(dev_hs.hw.bus().cmd6_switch_calls, vec![0x00FF_FFF1, 0x80FF_FFF1]);
+    assert_ne!(dev_hs.hw.bus().host_ctrl & SDHCI_HOST_HIGH_SPEED, 0);
+    assert_eq!(dev_hs.hw.bus().blk_size, 512);
+    assert_eq!(dev_hs.hw.bus().ordering_violations, 0);
+
+    let pattern = vec![0xA5u8; 1024];
+    dev_hs.write_sectors(20, &pattern).expect("write in HS50");
+    let mut read_back = vec![0u8; 1024];
+    dev_hs.read_sectors(20, &mut read_back).expect("read in HS50");
+    assert_eq!(read_back, pattern);
+    assert_eq!(dev_hs.hw.bus().ordering_violations, 0);
+
+    // 2. Card/QEMU rejects CMD6 -> clean recovery & fallback to DS 25 MHz without breaking I/O.
+    let mut bus_ds = MockSdhciController::new(vec![0u8; 512 * 512], false);
+    bus_ds.support_cmd6_hs = false;
+    let mut dev_ds: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus_ds, 512);
+
+    assert_eq!(dev_ds.hw.speed_mode(), SdmmcSpeedMode::DefaultSpeed25);
+    assert_eq!(dev_ds.hw.bus().cmd6_switch_calls, vec![0x00FF_FFF1]);
+    assert_eq!(dev_ds.hw.bus().host_ctrl & SDHCI_HOST_HIGH_SPEED, 0);
+    assert_eq!(dev_ds.hw.bus().blk_size, 512);
+
+    dev_ds.write_sectors(22, &pattern).expect("write after DS25 fallback");
+    let mut read_ds = vec![0u8; 1024];
+    dev_ds.read_sectors(22, &mut read_ds).expect("read after DS25 fallback");
+    assert_eq!(read_ds, pattern);
+    assert_eq!(dev_ds.hw.bus().ordering_violations, 0);
+}
+
+#[test]
+fn tegra_sdmmc_executes_cmd19_tuning_when_1v8_uhs_active_without_tuned_clk() {
+    let mut bus = MockSdhciController::new(vec![0u8; 512 * 512], true);
+    bus.host_ctrl = SDHCI_HOST_4BIT;
+    bus.host_ctrl2 = SDHCI_CTRL2_VDD_180 | SDHCI_CTRL2_UHS_SDR104;
+    bus.cmd19_hw_tuned_tap = Some(0x37);
+
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 512);
+
+    assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::UhsSdr104);
+    assert_eq!(dev.hw.tuned_tap(), 0x37);
+    assert!(dev.hw.tuning_state().tuning_passed);
+    assert!(dev.hw.bus().cmd19_count >= 16);
+    assert_eq!(dev.hw.bus().ven_tuning_ctrl1, 0);
+    assert_ne!(
+        dev.hw.bus().ven_tuning_ctrl0 & TEGRA_SDMMC_TUNING_TAP_HW_UPDATED,
+        0
+    );
+    assert_eq!(dev.hw.bus().blk_size, 512);
+    assert_eq!(dev.hw.bus().ordering_violations, 0);
+
+    let tx = vec![0x3Cu8; 512];
+    dev.write_sector(12, &tx).expect("write after CMD19 tuning");
+    let mut rx = vec![0u8; 512];
+    dev.read_sector(12, &mut rx)
+        .expect("read after CMD19 tuning");
+    assert_eq!(rx, tx);
+    assert_eq!(dev.hw.bus().ordering_violations, 0);
+}
+
+#[test]
+fn tegra_sdmmc_uhs_dynamic_freq_scaling_reuses_cached_tap_without_retuning() {
+    let mut bus = MockSdhciController::new(vec![0u8; 512 * 512], true);
+    bus.support_cmd6_hs = true;
+    bus.host_ctrl = SDHCI_HOST_4BIT;
+    bus.host_ctrl2 = SDHCI_CTRL2_VDD_180 | SDHCI_CTRL2_UHS_SDR104 | SDHCI_CTRL2_TUNED_CLK;
+    bus.ven_clk_ctrl = (0x02 << 24) | (0x2A << 16);
+
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 512);
+
+    assert_eq!(dev.current_clock_khz(), 204_000);
+    assert!(dev.hw.is_vdd_180());
+    assert_eq!(dev.hw.tuned_tap(), 0x2A);
+
+    // Step down: SDR104 (204 MHz) -> SDR50 (102 MHz) -> SDR25 (50 MHz) -> SDR12 (25 MHz)
+    assert_eq!(dev.set_clock_khz(102_000).unwrap(), 102_000);
+    assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::UhsSdr50);
+    assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_VDD_180, 0);
+    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR50);
+    assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_TUNED_CLK, 0);
+
+    assert_eq!(dev.set_clock_khz(50_000).unwrap(), 50_000);
+    assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::HighSpeed50);
+    assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_VDD_180, 0);
+    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR25);
+    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_TUNED_CLK, 0);
+
+    assert_eq!(dev.set_clock_khz(25_000).unwrap(), 25_000);
+    assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::DefaultSpeed25);
+    assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_VDD_180, 0);
+    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR12);
+
+    // Corrupt vendor tap while at 25 MHz to prove stepping back up restores cached 0x2A!
+    dev.hw.bus_mut().ven_clk_ctrl = 0;
+
+    // Step straight back up to SDR104 (204 MHz): MUST reuse cached tap 0x2A with ZERO CMD19!
+    assert_eq!(dev.set_clock_khz(204_000).unwrap(), 204_000);
+    assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::UhsSdr104);
+    assert_eq!(dev.current_clock_khz(), 204_000);
+    assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_VDD_180, 0);
+    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR104);
+    assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_TUNED_CLK, 0);
+    assert_eq!(((dev.hw.bus().ven_clk_ctrl >> 16) & 0xFF) as u8, 0x2A);
+    assert_eq!(dev.hw.bus().cmd19_count, 0, "must reuse cached tap without re-running CMD19");
+    assert_eq!(
+        dev.hw.bus().cmd6_switch_calls,
+        vec![0x80FF_FFF2, 0x80FF_FFF1, 0x80FF_FFF0, 0x80FF_FFF3]
+    );
+}
+
+#[test]
+fn tegra_sdmmc_3v3_caps_and_idle_sdclk_gating_with_auto_ungate_on_io() {
+    // 1. 3.3V High-Speed card steps HS 50 MHz <-> DS 25 MHz and never exceeds 50 MHz
+    let mut bus_hs = MockSdhciController::new(vec![0u8; 512 * 512], false);
+    bus_hs.support_cmd6_hs = true;
+    let mut dev_hs: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus_hs, 512);
+    assert_eq!(dev_hs.current_clock_khz(), 50_000);
+    assert_eq!(dev_hs.set_clock_khz(204_000).unwrap(), 50_000);
+    assert_eq!(dev_hs.set_clock_khz(25_000).unwrap(), 25_000);
+    assert_eq!(dev_hs.hw.bus().host_ctrl & SDHCI_HOST_HIGH_SPEED, 0);
+    assert_eq!(dev_hs.set_clock_khz(50_000).unwrap(), 50_000);
+    assert_ne!(dev_hs.hw.bus().host_ctrl & SDHCI_HOST_HIGH_SPEED, 0);
+
+    // 2. 3.3V Default-Speed-only card (CMD6 HS rejected at boot) stays capped at 25 MHz
+    let mut bus_ds = MockSdhciController::new(vec![0u8; 512 * 512], false);
+    bus_ds.support_cmd6_hs = false;
+    let mut dev_ds: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus_ds, 512);
+    assert_eq!(dev_ds.current_clock_khz(), 25_000);
+    assert_eq!(dev_ds.set_clock_khz(204_000).unwrap(), 25_000);
+    assert_eq!(dev_ds.hw.speed_mode(), SdmmcSpeedMode::DefaultSpeed25);
+
+    // 3. Idle SDCLK gating clears SDHCI_CLK_CARD_EN only when CMD/DAT are idle
+    dev_hs.hw.bus_mut().present_state |= SDHCI_PRESENT_DAT_INHIBIT;
+    dev_hs.set_clock_gated(true);
+    assert!(!dev_hs.hw.is_clock_gated(), "must not gate while DAT line is busy");
+    assert_ne!(dev_hs.hw.bus().clk_ctrl & SDHCI_CLK_CARD_EN, 0);
+
+    dev_hs.hw.bus_mut().present_state &= !SDHCI_PRESENT_DAT_INHIBIT;
+    dev_hs.set_clock_gated(true);
+    assert!(dev_hs.hw.is_clock_gated());
+    assert_eq!(dev_hs.hw.bus().clk_ctrl & SDHCI_CLK_CARD_EN, 0);
+
+    // Write & read while gated MUST automatically ungate SDCLK and succeed cleanly!
+    let tx = vec![0x7Eu8; 1024];
+    dev_hs.write_sectors(30, &tx).expect("write auto-ungates SDCLK");
+    assert!(!dev_hs.hw.is_clock_gated());
+    assert_ne!(dev_hs.hw.bus().clk_ctrl & SDHCI_CLK_CARD_EN, 0);
+    assert_ne!(dev_hs.hw.bus().clk_ctrl & SDHCI_CLK_INT_STABLE, 0);
+
+    dev_hs.set_clock_gated(true);
+    assert!(dev_hs.hw.is_clock_gated());
+    let mut rx = vec![0u8; 1024];
+    dev_hs.read_sectors(30, &mut rx).expect("read auto-ungates SDCLK");
+    assert!(!dev_hs.hw.is_clock_gated());
+    assert_ne!(dev_hs.hw.bus().clk_ctrl & SDHCI_CLK_CARD_EN, 0);
+    assert_eq!(rx, tx);
+    assert_eq!(dev_hs.hw.bus().ordering_violations, 0);
 }

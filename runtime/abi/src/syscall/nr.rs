@@ -130,6 +130,9 @@ pub enum SyscallNr {
     VmoMadvise = 139,
     MemfdCreate = 140,
     FsFcntl = 141,
+    PowerSetMode = 142,
+    PowerGetState = 143,
+    DvfsVote = 144,
 }
 
 impl SyscallNr {
@@ -255,6 +258,9 @@ impl SyscallNr {
             139 => Some(Self::VmoMadvise),
             140 => Some(Self::MemfdCreate),
             141 => Some(Self::FsFcntl),
+            142 => Some(Self::PowerSetMode),
+            143 => Some(Self::PowerGetState),
+            144 => Some(Self::DvfsVote),
             _ => None,
         }
     }

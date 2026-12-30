@@ -222,9 +222,23 @@ where
                 sec0[off + 11],
             ]) as u64;
             if ptype != 0
+                && ptype != 0xEE
                 && first_lba > 0
                 && (idx == 0 || matches!(ptype, 0x0B | 0x0C | 0x0E | 0xEF))
             {
+                push_unique(&mut fat_candidates, &mut fat_cand_len, first_lba);
+            }
+        }
+        for idx in 0..4usize {
+            let off = 446 + idx * 16;
+            let ptype = sec0[off + 4];
+            let first_lba = u32::from_le_bytes([
+                sec0[off + 8],
+                sec0[off + 9],
+                sec0[off + 10],
+                sec0[off + 11],
+            ]) as u64;
+            if ptype != 0 && ptype != 0xEE && first_lba > 0 {
                 push_unique(&mut fat_candidates, &mut fat_cand_len, first_lba);
             }
         }

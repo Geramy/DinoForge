@@ -11,9 +11,16 @@ use boot_board_tegra210_switch1::devices::pmic::{I2C_CMD_DATA1, MAX77620_REG_LDO
 use boot_board_tegra210_switch1::devices::regs::*;
 use boot_board_tegra210_switch1::devices::sdmmc::{
     SDHCI_ARGUMENT, SDHCI_BLOCK_COUNT, SDHCI_BLOCK_SIZE, SDHCI_BUF_DATA_PORT,
-    SDHCI_BUFFER_READ_READY, SDHCI_CLK_CTRL, SDHCI_CMD, SDHCI_INT_CMD_COMPLETE,
-    SDHCI_INT_STATUS, SDHCI_INT_XFER_COMPLETE, SDHCI_PRESENT_STATE, SDHCI_RESPONSE_0,
-    SDHCI_SW_RESET, SDHCI_XFER_MODE, SdhciBus, TegraSdmmc,
+    SDHCI_BUFFER_READ_READY, SDHCI_CLK_CTRL, SDHCI_CMD, SDHCI_CTRL2_EXEC_TUNING,
+    SDHCI_CTRL2_TUNED_CLK, SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR104, SDHCI_CTRL2_VDD_180,
+    SDHCI_DATA_LVL_MASK, SDHCI_HOST_4BIT, SDHCI_HOST_CTRL, SDHCI_HOST_CTRL2, SDHCI_HOST_HIGHSPEED,
+    SDHCI_INT_CMD_COMPLETE, SDHCI_INT_STATUS, SDHCI_INT_XFER_COMPLETE, SDHCI_PRESENT_STATE,
+    SDHCI_PWR_CTRL, SDHCI_RESPONSE_0, SDHCI_SW_RESET, SDHCI_XFER_MODE, SdhciBus,
+    TEGRA_SDMMC_VENDOR_CLOCK_CNTRL, TegraSdmmc,
+};
+use boot_board_tegra210_switch1::devices::sdmmc_tuning::{
+    CAR_CLK_SRC_SDMMC1_DS25, CAR_CLK_SRC_SDMMC1_HS50, CAR_CLK_SRC_SDMMC1_SDR50,
+    CAR_CLK_SRC_SDMMC1_SDR104, SdmmcSpeedMode, select_best_tuning_tap,
 };
 use boot_board_tegra210_switch1::{
     CarPmcController, CarPmcMmioConfig, EmcMcController, Max77620Pmic,
@@ -37,11 +44,27 @@ struct MockSdhciFifoBus {
     xfer_mode: u16,
     resp0: u32,
     int_status: u32,
+    host_ctrl: u8,
+    pwr_ctrl: u8,
     clk_ctrl: u16,
+    host_ctrl2: u16,
+    venclkctl: u32,
     present_state: u32,
     cur_lba: usize,
     blocks_left: usize,
     word_in_block: usize,
+    cmd6_buf: Option<[u8; 64]>,
+    cmd6_word: usize,
+    cmd6_modes_mask: u8,
+    cmd6_fail: bool,
+    allow_1v8: bool,
+    card_s18a: bool,
+    cmd11_fail: bool,
+    vddio_1v8_switches: usize,
+    cmd19_pass_for_car: Option<u32>,
+    cmd19_tuned_tap: u8,
+    cmd19_iters: usize,
+    last_car_clk_src: u32,
     cmd17_count: usize,
     cmd18_count: usize,
     auto_cmd12_count: usize,
@@ -61,11 +84,27 @@ impl MockSdhciFifoBus {
             xfer_mode: 0,
             resp0: 0,
             int_status: 0,
+            host_ctrl: 0,
+            pwr_ctrl: 0,
             clk_ctrl: 0,
+            host_ctrl2: 0,
+            venclkctl: 0,
             present_state: 0,
             cur_lba: 0,
             blocks_left: 0,
             word_in_block: 0,
+            cmd6_buf: None,
+            cmd6_word: 0,
+            cmd6_modes_mask: 0,
+            cmd6_fail: false,
+            allow_1v8: false,
+            card_s18a: false,
+            cmd11_fail: false,
+            vddio_1v8_switches: 0,
+            cmd19_pass_for_car: None,
+            cmd19_tuned_tap: 28,
+            cmd19_iters: 0,
+            last_car_clk_src: 0,
             cmd17_count: 0,
             cmd18_count: 0,
             auto_cmd12_count: 0,
@@ -78,12 +117,55 @@ impl MockSdhciFifoBus {
 
     fn handle_cmd(&mut self, cmd_val: u16) {
         let idx = ((cmd_val >> 8) & 0x3F) as u8;
+        let has_data = (cmd_val & 0x20) != 0;
         self.int_status |= SDHCI_INT_CMD_COMPLETE;
         match idx {
             0 => self.resp0 = 0,
             8 => self.resp0 = 0x0000_01AA,
-            41 => self.resp0 = 0xC0FF_8000, // ready + SDHC (CCS=1)
-            3 => self.resp0 = 0x1234_0000,  // RCA 0x1234
+            41 => {
+                let s18a = if self.card_s18a && (self.arg & (1 << 24)) != 0 { 1 << 24 } else { 0 };
+                self.resp0 = 0xC0FF_8000 | s18a;
+            }
+            11 => {
+                if self.cmd11_fail {
+                    self.int_status |= 0x0001_0000; // Command Timeout Error
+                } else {
+                    self.resp0 = 0x0000_0300;
+                    self.present_state |= SDHCI_DATA_LVL_MASK;
+                }
+            }
+            3 => self.resp0 = 0x1234_0000, // RCA 0x1234
+            6 if has_data => {
+                if self.cmd6_fail || self.cmd6_modes_mask == 0 {
+                    self.int_status |= 0x0001_0000; // Command Timeout Error
+                    return;
+                }
+                let mut status = [0u8; 64];
+                status[0] = 0x00;
+                status[1] = 0xC8; // 200 mA
+                status[13] = 0x01 | self.cmd6_modes_mask;
+                let req_mode = (self.arg & 0x0F) as u8;
+                let supported = req_mode == 0x0F || (status[13] & (1u8 << (req_mode & 7))) != 0;
+                status[16] = if req_mode == 0x0F { 0 } else if supported { req_mode } else { 0x0F };
+                self.cmd6_buf = Some(status);
+                self.cmd6_word = 0;
+                self.resp0 = 0x0000_0900;
+                self.int_status |= SDHCI_BUFFER_READ_READY;
+            }
+            19 => {
+                self.cmd19_iters += 1;
+                if self.cmd19_pass_for_car == Some(self.last_car_clk_src) {
+                    self.int_status |= SDHCI_BUFFER_READ_READY;
+                    if self.cmd19_iters >= 16 {
+                        self.venclkctl =
+                            (self.venclkctl & !0x00FF_0000) | ((self.cmd19_tuned_tap as u32) << 16);
+                        self.host_ctrl2 = (self.host_ctrl2 & !SDHCI_CTRL2_EXEC_TUNING)
+                            | SDHCI_CTRL2_TUNED_CLK;
+                    }
+                } else {
+                    self.int_status |= 0x0020_0000; // Data CRC Error
+                }
+            }
             17 | 18 => {
                 if idx == 17 {
                     self.cmd17_count += 1;
@@ -95,7 +177,7 @@ impl MockSdhciFifoBus {
                 self.blocks_left = if idx == 17 { 1 } else { self.blk_cnt as usize };
                 self.word_in_block = 0;
                 self.blocks_transferred_in_cmd = 0;
-                self.present_state = 0x02; // DATA_INHIBIT while active
+                self.present_state = (self.present_state & SDHCI_DATA_LVL_MASK) | 0x02;
                 if self.inject_err_on_block == Some(0) {
                     self.int_status |= 0x0020_0000; // Data CRC Error
                 } else {
@@ -108,21 +190,41 @@ impl MockSdhciFifoBus {
 }
 
 impl SdhciBus for MockSdhciFifoBus {
-    fn is_live(&self) -> bool {
-        true
+    fn is_live(&self) -> bool { true }
+    fn supports_1v8_switch(&self) -> bool { self.allow_1v8 }
+    fn switch_vddio_1v8(&mut self) -> Result<(), &'static str> {
+        if !self.allow_1v8 { return Err("1.8V disabled"); }
+        self.vddio_1v8_switches += 1;
+        Ok(())
     }
+    fn set_car_clk_source(&mut self, clk_src: u32) { self.last_car_clk_src = clk_src; }
     fn read8(&mut self, off: u64) -> u8 {
-        if off == SDHCI_SW_RESET { 0 } else { 0 }
+        match off {
+            SDHCI_HOST_CTRL => self.host_ctrl,
+            SDHCI_PWR_CTRL => self.pwr_ctrl,
+            SDHCI_SW_RESET => 0,
+            _ => 0,
+        }
     }
     fn write8(&mut self, off: u64, val: u8) {
-        if off == SDHCI_SW_RESET && (val & 0x06) == 0x06 {
-            self.cmd_dat_resets += 1;
-            self.blocks_left = 0;
-            self.present_state = 0;
+        match off {
+            SDHCI_HOST_CTRL => self.host_ctrl = val,
+            SDHCI_PWR_CTRL => self.pwr_ctrl = val,
+            SDHCI_SW_RESET if (val & 0x06) == 0x06 => {
+                self.cmd_dat_resets += 1;
+                self.blocks_left = 0;
+                self.cmd6_buf = None;
+                self.present_state &= SDHCI_DATA_LVL_MASK;
+            }
+            _ => {}
         }
     }
     fn read16(&mut self, off: u64) -> u16 {
-        if off == SDHCI_CLK_CTRL { self.clk_ctrl | 0x0002 } else { 0 }
+        match off {
+            SDHCI_CLK_CTRL => self.clk_ctrl | 0x0002,
+            SDHCI_HOST_CTRL2 => self.host_ctrl2,
+            _ => 0,
+        }
     }
     fn write16(&mut self, off: u64, val: u16) {
         match off {
@@ -130,6 +232,12 @@ impl SdhciBus for MockSdhciFifoBus {
             SDHCI_BLOCK_COUNT => self.blk_cnt = val,
             SDHCI_XFER_MODE => self.xfer_mode = val,
             SDHCI_CLK_CTRL => self.clk_ctrl = val,
+            SDHCI_HOST_CTRL2 => {
+                if (val & SDHCI_CTRL2_EXEC_TUNING) != 0 && (self.host_ctrl2 & SDHCI_CTRL2_EXEC_TUNING) == 0 {
+                    self.cmd19_iters = 0;
+                }
+                self.host_ctrl2 = val;
+            }
             SDHCI_CMD => self.handle_cmd(val),
             _ => {}
         }
@@ -139,7 +247,18 @@ impl SdhciBus for MockSdhciFifoBus {
             SDHCI_INT_STATUS => self.int_status,
             SDHCI_RESPONSE_0 => self.resp0,
             SDHCI_PRESENT_STATE => self.present_state,
+            TEGRA_SDMMC_VENDOR_CLOCK_CNTRL => self.venclkctl,
             SDHCI_BUF_DATA_PORT => {
+                if let Some(buf) = self.cmd6_buf {
+                    let o = self.cmd6_word * 4;
+                    let w = u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
+                    self.cmd6_word += 1;
+                    if self.cmd6_word == 16 {
+                        self.cmd6_buf = None;
+                        self.int_status |= SDHCI_INT_XFER_COMPLETE;
+                    }
+                    return w;
+                }
                 assert!(self.blocks_left > 0, "FIFO read with no active block");
                 if self.word_in_block == 0 && (self.int_status & SDHCI_BUFFER_READ_READY) == 0 {
                     self.brr_cleared_before_drain += 1;
@@ -161,14 +280,13 @@ impl SdhciBus for MockSdhciFifoBus {
                         if self.inject_err_on_block == Some(self.blocks_transferred_in_cmd) {
                             self.int_status |= 0x0020_0000; // Data CRC Error
                         } else {
-                            // Real SDHCI / tegra_qemu: immediately assert INT_BRR for block N+1!
                             self.int_status |= SDHCI_BUFFER_READ_READY;
                         }
                     } else {
                         if (self.xfer_mode & 0x000C) == 0x0004 {
                             self.auto_cmd12_count += 1;
                         }
-                        self.present_state = 0;
+                        self.present_state &= SDHCI_DATA_LVL_MASK;
                         self.int_status |= SDHCI_INT_XFER_COMPLETE;
                     }
                 }
@@ -181,6 +299,7 @@ impl SdhciBus for MockSdhciFifoBus {
         match off {
             SDHCI_ARGUMENT => self.arg = val,
             SDHCI_INT_STATUS => self.int_status &= !val, // Hardware W1C!
+            TEGRA_SDMMC_VENDOR_CLOCK_CNTRL => self.venclkctl = val,
             _ => {}
         }
     }
@@ -306,7 +425,7 @@ fn sdmmc_fat32_mbr_and_raw_vbr_across_cluster_sizes_1_8_64() {
     let payload: Vec<u8> = (0..(10 * 512 + 173))
         .map(|i| ((i * 19 + 7) & 0xFF) as u8)
         .collect();
-    for spc in [1usize, 8, 64] {
+    for spc in [1usize, 8, 32, 64, 128] {
         for use_mbr in [true, false] {
             let (disk, file_lba) = build_fat32_disk(spc, use_mbr, &payload);
             let mut sd = TegraSdmmc::with_bus(MockSdhciFifoBus::new(disk.clone()));
@@ -469,4 +588,98 @@ fn cold_boot_lpddr4_and_lpddr4x_training_erista_and_mariko() {
         assert_eq!(emc[(EMC_CFG_UPDATE / 4) as usize], 0);
         assert_eq!(emc[(EMC_TIMING_CONTROL / 4) as usize], 1);
     }
+}
+
+fn mask_range(ranges: &[(usize, usize)]) -> [u32; 4] {
+    let mut m = [0u32; 4];
+    for &(start, end) in ranges {
+        for i in start..=end {
+            m[i >> 5] |= 1u32 << (i & 31);
+        }
+    }
+    m
+}
+
+#[test]
+fn select_best_tuning_tap_handles_multiple_windows_wrap_edges_and_rejection() {
+    // Multiple interior windows -> pick widest ([40..=69], width 30, mid = 54)
+    let multi = mask_range(&[(10, 19), (40, 69), (90, 104)]);
+    assert_eq!(select_best_tuning_tap(&multi, 8), Some((54, 30)));
+
+    // Circular wrap across tap 127 -> 0: [120..=127] (8) + [0..=15] (16) = width 24 > [50..=65] (16)
+    let wrapped = mask_range(&[(0, 15), (50, 65), (120, 127)]);
+    assert_eq!(select_best_tuning_tap(&wrapped, 8), Some((3, 24)));
+
+    // Edge windows touching 0 or 127 without wrapping
+    assert_eq!(select_best_tuning_tap(&mask_range(&[(0, 15)]), 8), Some((7, 16)));
+    assert_eq!(select_best_tuning_tap(&mask_range(&[(112, 127)]), 8), Some((119, 16)));
+
+    // All 128 taps passing -> midpoint 63, width 128
+    assert_eq!(select_best_tuning_tap(&[u32::MAX; 4], 8), Some((63, 128)));
+
+    // Minimum-window rejection and all-zero rejection
+    assert_eq!(select_best_tuning_tap(&mask_range(&[(10, 16), (60, 65)]), 8), None);
+    assert_eq!(select_best_tuning_tap(&[0u32; 4], 8), None);
+}
+
+#[test]
+fn sdmmc_cmd6_hs50_and_uhs_sdr104_sdr50_and_ds25_fallback() {
+    // 1. CMD6 High-Speed 50 MHz negotiation (3.3V)
+    let mut hs_bus = MockSdhciFifoBus::new(vec![0u8; 8 * 512]);
+    hs_bus.cmd6_modes_mask = 0x02; // HS supported
+    let mut sd_hs = TegraSdmmc::with_bus(hs_bus);
+    sd_hs.init_card(&storage_cfg_4bit()).unwrap();
+    assert_eq!(sd_hs.speed_mode(), SdmmcSpeedMode::HighSpeed50);
+    assert_eq!(sd_hs.bus().host_ctrl, SDHCI_HOST_4BIT | SDHCI_HOST_HIGHSPEED);
+    assert_eq!(sd_hs.bus().last_car_clk_src, CAR_CLK_SRC_SDMMC1_HS50);
+
+    // 2. CMD6 fails -> clean fallback to DS 25 MHz without HISPD
+    let mut fail_bus = MockSdhciFifoBus::new(vec![0u8; 8 * 512]);
+    fail_bus.cmd6_fail = true;
+    let mut sd_ds = TegraSdmmc::with_bus(fail_bus);
+    sd_ds.init_card(&storage_cfg_4bit()).unwrap();
+    assert_eq!(sd_ds.speed_mode(), SdmmcSpeedMode::DefaultSpeed25);
+    assert_eq!(sd_ds.bus().host_ctrl, SDHCI_HOST_4BIT);
+    assert_eq!(sd_ds.bus().last_car_clk_src, CAR_CLK_SRC_SDMMC1_DS25);
+
+    // 3. UHS-I 1.8V CMD11 + CMD6 SDR104 + CMD19 tuning
+    let mut sdr104_bus = MockSdhciFifoBus::new(vec![0u8; 8 * 512]);
+    sdr104_bus.allow_1v8 = true;
+    sdr104_bus.card_s18a = true;
+    sdr104_bus.cmd6_modes_mask = 0x02 | 0x04 | 0x08; // SDR25 + SDR50 + SDR104
+    sdr104_bus.cmd19_pass_for_car = Some(CAR_CLK_SRC_SDMMC1_SDR104);
+    sdr104_bus.cmd19_tuned_tap = 42;
+    let mut sd_104 = TegraSdmmc::with_bus(sdr104_bus);
+    sd_104.init_card(&storage_cfg_4bit()).unwrap();
+    assert_eq!(sd_104.speed_mode(), SdmmcSpeedMode::UhsSdr104);
+    assert_eq!(sd_104.tuning_result().tuned_tap, 42);
+    assert_eq!(sd_104.bus().vddio_1v8_switches, 1);
+    assert_eq!(sd_104.bus().last_car_clk_src, CAR_CLK_SRC_SDMMC1_SDR104);
+    assert_eq!(sd_104.bus().host_ctrl2 & (SDHCI_CTRL2_UHS_MASK | SDHCI_CTRL2_VDD_180), SDHCI_CTRL2_UHS_SDR104 | SDHCI_CTRL2_VDD_180);
+
+    // 4. UHS-I SDR104 CMD19 fails -> automatic fallback to SDR50 (with Tegra210 Errata UHS_SDR104 host mode!)
+    let mut sdr50_bus = MockSdhciFifoBus::new(vec![0u8; 8 * 512]);
+    sdr50_bus.allow_1v8 = true;
+    sdr50_bus.card_s18a = true;
+    sdr50_bus.cmd6_modes_mask = 0x02 | 0x04 | 0x08;
+    sdr50_bus.cmd19_pass_for_car = Some(CAR_CLK_SRC_SDMMC1_SDR50);
+    sdr50_bus.cmd19_tuned_tap = 19;
+    let mut sd_50 = TegraSdmmc::with_bus(sdr50_bus);
+    sd_50.init_card(&storage_cfg_4bit()).unwrap();
+    assert_eq!(sd_50.speed_mode(), SdmmcSpeedMode::UhsSdr50);
+    assert_eq!(sd_50.tuning_result().tuned_tap, 19);
+    assert_eq!(sd_50.bus().last_car_clk_src, CAR_CLK_SRC_SDMMC1_SDR50);
+    assert_eq!(sd_50.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR104);
+
+    // 5. CMD11 fails -> clean fallback to 3.3V DS25 when CMD6 also fails
+    let mut c11_fail = MockSdhciFifoBus::new(vec![0u8; 8 * 512]);
+    c11_fail.allow_1v8 = true;
+    c11_fail.card_s18a = true;
+    c11_fail.cmd11_fail = true;
+    c11_fail.cmd6_fail = true;
+    let mut sd_c11 = TegraSdmmc::with_bus(c11_fail);
+    sd_c11.init_card(&storage_cfg_4bit()).unwrap();
+    assert_eq!(sd_c11.speed_mode(), SdmmcSpeedMode::DefaultSpeed25);
+    assert_eq!(sd_c11.bus().vddio_1v8_switches, 0);
+    assert_eq!(sd_c11.bus().host_ctrl, SDHCI_HOST_4BIT);
 }

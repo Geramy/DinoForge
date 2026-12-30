@@ -13,17 +13,19 @@
 //! Pure `#![no_std]`, zero `alloc`, zero `dyn`, zero `#[cfg(target_arch)]`.
 
 
+mod dvfs;
 mod regs;
 pub use regs::*;
 
 use crate::profiles::{AMD_STRIX_HALO_FAN_CURVE, amd_strix_halo_ctdp_watts};
 use kernel_driver_kit::mmio::MmioRegion;
 use kernel_driver_kit::power_crtp::{
-    BACKLIGHT_MAX, BatteryTelemetry, PowerChipDescriptor, PowerEngine, PowerHw, PowerTransport,
-    SystemPowerMode, ThermalZone,
+    BACKLIGHT_MAX, BatteryTelemetry, ClockDomain, PowerChipDescriptor, PowerEngine, PowerHw,
+    PowerTransport, SystemPowerMode, ThermalZone,
 };
 use kernel_driver_kit::{DriverKind, DriverMeta};
 use kernel_hal::HalError;
+use runtime_abi::DramOppTable;
 
 /// Concrete CRTP AMD SMU + ACPI EC + CPPC device engine.
 pub type AmdSmuEcDevice = PowerEngine<AmdSmuEcHw>;
@@ -34,6 +36,10 @@ pub struct AmdSmuEcHw {
     mmio_base: u64,
     active_ctdp_watts: u16,
     last_cppc_req: u64,
+    dram_opp_table: Option<DramOppTable>,
+    cpu_freq_khz: u32,
+    dram_freq_khz: u32,
+    gpu_freq_khz: u32,
     active_charge_limit_watts: u16,
     charger_enabled: bool,
     active_backlight: u16,
@@ -66,6 +72,10 @@ impl AmdSmuEcHw {
             },
             active_ctdp_watts: 75,
             last_cppc_req: encode_amd_cppc_req(48, 220, 0, 128),
+            dram_opp_table: None,
+            cpu_freq_khz: 3_600_000,
+            dram_freq_khz: 4_000_000,
+            gpu_freq_khz: 1_800_000,
             active_charge_limit_watts: 140,
             charger_enabled: true,
             active_backlight: 2048,
@@ -127,6 +137,10 @@ impl AmdSmuEcHw {
     pub const fn last_cppc_req(&self) -> u64 {
         self.last_cppc_req
     }
+
+    pub const fn cpu_freq_khz(&self) -> u32 { self.cpu_freq_khz }
+    pub const fn dram_freq_khz(&self) -> u32 { self.dram_freq_khz }
+    pub const fn gpu_freq_khz(&self) -> u32 { self.gpu_freq_khz }
 
     pub const fn active_charge_limit_watts(&self) -> u16 {
         self.active_charge_limit_watts
@@ -321,6 +335,18 @@ impl PowerHw for AmdSmuEcHw {
         self.fan_rpm = rpm;
         self.ec_write(EC_ADDR_FAN_DUTY, clamped);
         Ok(rpm)
+    }
+
+    fn hw_set_domain_freq_khz(
+        &mut self,
+        domain: ClockDomain,
+        target_khz: u32,
+    ) -> Result<u32, HalError> {
+        self.set_domain_freq_inner(domain, target_khz)
+    }
+
+    fn hw_load_dram_opp_table(&mut self, table: &DramOppTable) {
+        self.load_dram_opp_table_inner(table);
     }
 }
 

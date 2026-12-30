@@ -19,7 +19,7 @@ mod zc_blk;
 pub(crate) use cache_flush::flush_path_for_external;
 pub(crate) use fs_io::{
     clear_fs_mount, fs_extent_plan, fs_is_mounted, fs_read_file, fs_read_file_range, fs_stat_file,
-    set_fs_mount, with_fs_blk, with_fs_mut, with_fs_ref,
+    lock_fs_io, set_fs_mount, try_lock_fs_io, with_fs_blk, with_fs_mut, with_fs_ref,
 };
 pub use fcntl_chmod::fcntl_fd;
 pub(crate) use fcntl_chmod::{handle_fs_chmod, handle_fs_fcntl};

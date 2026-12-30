@@ -23,9 +23,15 @@ pub use bpmp_payload::{
 };
 pub use devices::car_pmc::{CarPmcController, CarPmcMmioConfig};
 pub use devices::display::TegraDisplay;
+pub use devices::dram_train::{
+    DramTrainBus, HANDHELD_MAX_KHZ, MAX_TRAIN_POLLS, MmioDramTrainBus, MockDramTrainBus,
+    SWITCH1_OPP_LADDER_KHZ, TEGRA210_OSC_KHZ, TegraDramOppTrainer, compute_pllm_dividers,
+    format_dram_opp_summary,
+};
 pub use devices::emc_mc::{DramInitResult, EmcMcController};
 pub use devices::pmic::{Max77620Pmic, Max77620RailState, TegraI2cController};
 pub use devices::sdmmc::TegraSdmmc1;
+pub use devices::sdmmc_tuning::{SdmmcSpeedMode, SdmmcTuningResult, select_best_tuning_tap};
 pub use el3_psci::{
     El3SysregConfig, Gicv2Init, PsciController, PsciCoreState, PsciMailbox, TEGRA210_CNTFRQ_HZ,
     compute_el3_sysregs,

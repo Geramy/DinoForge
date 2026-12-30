@@ -329,6 +329,11 @@ fn write_platform_devices_impl(out: &mut String, plan: &MachineEmitPlan) -> Resu
             )?;
         }
     }
+    crate::emitters::audio_power::write_dvfs_platform_methods(
+        out,
+        plan.has_power_device,
+        plan.boot_block_mut_expr.is_some(),
+    )?;
     writeln!(out, "\n    fn device_table(&self) -> &'static [runtime_abi::syscall::DeviceRecord] {{\n        DEVICE_TABLE\n    }}\n}}")?;
     Ok(())
 }

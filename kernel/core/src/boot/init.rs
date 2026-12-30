@@ -102,6 +102,9 @@ where
         }
     }
 
+    // 0b. Multi-Domain DVFS Governor + Bootloader-Trained DramOppTable (`DFEMC001`) Handoff
+    crate::power::init_from_boot_info::<P>(boot_info, &mut devices);
+
     // 1. Physical Frame Allocator (parameterized by A::PAGE_SIZE)
     let regions = unsafe { boot_info.memory_map.as_slice() };
     let mut frame_alloc =

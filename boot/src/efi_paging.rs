@@ -94,6 +94,7 @@ pub(crate) fn stage_boot_handoffs(
     pt: &mut PageTableBuilder,
     usable_ram_bytes: u64,
     verify_outcome: &kernel_sig::BootVerifyOutcome,
+    dram_opp_phys: u64,
 ) -> Result<(), &'static str> {
     let primary_sys_opt = read_esp_file(image_handle, bs, b"\\EFI\\DINOFORGE\\SYSCONFIG.BIN").ok();
     let lkg_sys_opt = read_esp_file(image_handle, bs, b"\\EFI\\DINOFORGE\\SYSCONFIG.LKG").ok();
@@ -177,6 +178,14 @@ pub(crate) fn stage_boot_handoffs(
         pt.map_4k(
             runtime_abi::BOOT_LOG_HANDOFF_VADDR + off,
             boot_log_phys + off,
+            PTE_NO_EXECUTE,
+        )?;
+    }
+    for i in 0..runtime_abi::DRAM_OPP_HANDOFF_PAGES {
+        let off = (i as u64) * 4096;
+        pt.map_4k(
+            runtime_abi::DRAM_OPP_HANDOFF_VADDR + off,
+            dram_opp_phys + off,
             PTE_NO_EXECUTE,
         )?;
     }

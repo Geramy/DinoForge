@@ -58,11 +58,29 @@ impl FileWriteCache {
         }
     }
 
+    pub(super) fn publish_dvfs_pending_hint(&self) {
+        let mut pending_ops = 0u32;
+        let mut pending_bytes = 0u32;
+        for entry in self.entries.values() {
+            if entry.dirty {
+                pending_ops = pending_ops.saturating_add(1);
+                pending_bytes = pending_bytes
+                    .saturating_add(entry.data.len().min(u32::MAX as usize) as u32);
+            }
+        }
+        kernel_driver_kit::power_crtp::record_pending_queue_hint(
+            kernel_driver_kit::power_crtp::ClockDomain::Storage,
+            pending_ops,
+            pending_bytes,
+        );
+    }
+
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.total_bytes = 0;
         self.dinofs_ptr = 0;
         self.last_known_gen = 0;
+        self.publish_dvfs_pending_hint();
     }
 
     pub(super) fn sync_mount(&mut self, fs_ptr: usize, fs_gen: u64) {
@@ -76,6 +94,7 @@ impl FileWriteCache {
             self.entries.clear();
             self.total_bytes = 0;
             self.dinofs_ptr = fs_ptr;
+            self.publish_dvfs_pending_hint();
         }
         self.last_known_gen = fs_gen;
     }
@@ -108,6 +127,7 @@ impl FileWriteCache {
         entry.mode = Some(mode & 0o7777);
         if mark_dirty {
             entry.dirty = true;
+            self.publish_dvfs_pending_hint();
         }
         true
     }
@@ -134,6 +154,7 @@ impl FileWriteCache {
             self.total_bytes = self.total_bytes.saturating_sub(old.data.len());
         }
         self.total_bytes = self.total_bytes.saturating_add(new_len);
+        self.publish_dvfs_pending_hint();
     }
 
     pub(super) fn write_into_existing(&mut self, path: &str, pos: usize, data: &[u8]) -> bool {
@@ -153,6 +174,7 @@ impl FileWriteCache {
         entry.dirty = true;
         entry.crc_dirty = true;
         entry.seq = seq;
+        self.publish_dvfs_pending_hint();
         true
     }
 
@@ -175,12 +197,14 @@ impl FileWriteCache {
             entry.dirty = true;
         }
         entry.seq = seq;
+        self.publish_dvfs_pending_hint();
         true
     }
 
     pub(super) fn remove(&mut self, path: &str) -> Option<CachedFileEntry> {
         let entry = self.entries.remove(path)?;
         self.total_bytes = self.total_bytes.saturating_sub(entry.data.len());
+        self.publish_dvfs_pending_hint();
         Some(entry)
     }
 

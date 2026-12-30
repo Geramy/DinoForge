@@ -311,6 +311,11 @@ pub fn prefault_syscall_args<A: Arch, P: PlatformDevices>(
         SyscallNr::PermListGrants => prefault_user_range::<A, P>(a0, a1, true),
         SyscallNr::GetRandom => prefault_user_range::<A, P>(a0, a1, true),
         SyscallNr::GetPidTid => prefault_user_range::<A, P>(a0, 16, true),
+        SyscallNr::PowerGetState => prefault_user_range::<A, P>(
+            a0,
+            core::mem::size_of::<runtime_abi::syscall::PowerStateAbi>() as u64,
+            true,
+        ),
         _ => true,
     }
 }

@@ -2,6 +2,7 @@
 
 use super::TegraSdmmcCore;
 use super::regs::*;
+use super::tuning::SdmmcSpeedMode;
 use crate::rootfs_backing::RootfsBacking;
 use core::sync::atomic::{Ordering, fence};
 use kernel_hal::HalError;
@@ -14,6 +15,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         if !self.bus.is_attached() {
             self.live_card = false;
             self.initialized = true;
+            self.sync_clock_from_boot(SdmmcSpeedMode::DefaultSpeed25, false);
             self.backing = RootfsBacking::raw(self.total_blocks);
             return Ok(());
         }
@@ -53,6 +55,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             fence(Ordering::SeqCst);
             self.live_card = false;
             self.initialized = true;
+            self.sync_clock_from_boot(SdmmcSpeedMode::HighSpeed50, false);
             self.backing = RootfsBacking::raw(self.total_blocks);
             return Ok(());
         }
@@ -77,6 +80,15 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             self.sdhc = true;
             self.live_card = true;
             self.initialized = true;
+            let inherited = self.detect_inherited_speed_mode();
+            if inherited.mode == SdmmcSpeedMode::DefaultSpeed25
+                || (matches!(
+                    inherited.mode,
+                    SdmmcSpeedMode::UhsSdr50 | SdmmcSpeedMode::UhsSdr104
+                ) && !inherited.tuning_passed)
+            {
+                let _ = self.train_high_speed_or_uhs();
+            }
             return Ok(());
         }
 
@@ -92,6 +104,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             Ok(()) => {
                 self.live_card = true;
                 self.initialized = true;
+                let _ = self.train_high_speed_or_uhs();
                 Ok(())
             }
             Err(e) => {
@@ -190,8 +203,10 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             SDMMC_SECTOR_SIZE,
         )?;
 
+        // Start in 4-bit 3.3V Default Speed (25 MHz) for MicroSd1 so `train_high_speed_or_uhs()`
+        // negotiates SD CMD6 High-Speed 50 MHz cleanly with card handshake and DS fallback.
         let host_ctrl = match self.slot {
-            TegraSdmmcSlot::MicroSd1 => SDHCI_HOST_4BIT | SDHCI_HOST_HIGH_SPEED,
+            TegraSdmmcSlot::MicroSd1 => SDHCI_HOST_4BIT,
             TegraSdmmcSlot::Emmc4 => SDHCI_HOST_8BIT | SDHCI_HOST_HIGH_SPEED,
         };
         self.bus.write8(SDHCI_HOST_CTRL, host_ctrl);

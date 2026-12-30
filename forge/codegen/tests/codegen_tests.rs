@@ -502,3 +502,37 @@ fn crtp_emitter_pipeline_accumulates_deduplicated_plan() {
     names.dedup();
     assert_eq!(names.len(), total, "duplicate Cargo deps emitted in plan");
 }
+
+#[test]
+fn emits_static_dvfs_and_storage_clock_gate_methods_on_platform_devices() {
+    let root = repo_root();
+    let tmp = unique_tmp_dir("dvfs_codegen");
+    let default_user = DefaultUserConfig::new(1000, "admin");
+
+    // 1. Switch 1 (has both power0 and boot_block storage0)
+    let sw1 = MachineManifest::load(&root.join("forge/profiles/nintendo-switch-1.toml")).unwrap();
+    let sw1_gen = generate_with_user(&sw1, &root, &tmp.join("sw1"), &default_user).unwrap();
+    let sw1_lib = fs::read_to_string(sw1_gen.machine_cfg_dir.join("src/lib.rs")).unwrap();
+    assert!(sw1_lib.contains("fn set_power_mode(&mut self, mode: u8)"));
+    assert!(sw1_lib.contains("self.power0.set_power_mode(kernel_driver_kit::power_crtp::SystemPowerMode::from_u8(mode))"));
+    assert!(sw1_lib.contains("fn set_domain_freq_khz(&mut self, domain: u8, target_khz: u32)"));
+    assert!(sw1_lib.contains("Some(kernel_driver_kit::power_crtp::ClockDomain::Storage)"));
+    assert!(sw1_lib.contains("Some(blk) => blk.set_clock_khz(target_khz)"));
+    assert!(sw1_lib.contains("self.power0.set_domain_freq_khz(dom, target_khz)"));
+    assert!(sw1_lib.contains("fn set_storage_clock_gated(&mut self, gated: bool)"));
+    assert!(sw1_lib.contains("blk.set_clock_gated(gated)"));
+    assert!(sw1_lib.contains("fn load_dram_opp_table(&mut self, table: &runtime_abi::DramOppTable)"));
+    assert!(sw1_lib.contains("self.power0.load_dram_opp_table(table)"));
+    assert!(!sw1_lib.contains("dyn "), "generated PlatformDevices must have zero dyn dispatch");
+
+    // 2. QEMU x86_64 (has boot_block blk0, no power0)
+    let qx = MachineManifest::load(&root.join("forge/profiles/qemu-x86_64.toml")).unwrap();
+    let qx_gen = generate_with_user(&qx, &root, &tmp.join("qx"), &default_user).unwrap();
+    let qx_lib = fs::read_to_string(qx_gen.machine_cfg_dir.join("src/lib.rs")).unwrap();
+    assert!(!qx_lib.contains("self.power0"));
+    assert!(qx_lib.contains("fn set_domain_freq_khz(&mut self, domain: u8, target_khz: u32)"));
+    assert!(qx_lib.contains("Some(blk) => blk.set_clock_khz(target_khz)"));
+    assert!(qx_lib.contains("fn set_storage_clock_gated(&mut self, gated: bool)"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

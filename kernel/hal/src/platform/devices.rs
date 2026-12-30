@@ -57,6 +57,20 @@ pub trait PlatformDevices {
     fn device_table(&self) -> &'static [runtime_abi::syscall::DeviceRecord] {
         &[]
     }
+    /// Applies a system-wide `SystemPowerMode` (`0=UltraSaver..4=Turbo`) to the platform PMIC/EC/SMC.
+    fn set_power_mode(&mut self, _mode: u8) -> Result<(), HalError> {
+        Ok(())
+    }
+    /// Requests a hardware frequency change (in kHz) for a `ClockDomain` (`0=Cpu..6=Npu`).
+    /// Returns the actual frequency achieved in kHz.
+    fn set_domain_freq_khz(&mut self, _domain: u8, target_khz: u32) -> Result<u32, HalError> {
+        Ok(target_khz)
+    }
+    /// Gates or ungates the primary storage controller bus clock (e.g. Tegra SDMMC1 `SDCLK`)
+    /// during idle windows.
+    fn set_storage_clock_gated(&mut self, _gated: bool) {}
+    /// Delivers the bootloader-trained `DramOppTable` (`DFEMC001`) to the platform power/EMC driver.
+    fn load_dram_opp_table(&mut self, _table: &runtime_abi::DramOppTable) {}
 }
 
 /// Block device trait used by storage drivers (`virtio-blk`, `nvme`) and `DinoFS`.
@@ -96,6 +110,17 @@ pub trait BlockDevice {
     /// partition tables, FAT tables, or directory entries.
     fn write_boot_log_mirror(&mut self, _bytes: &[u8]) -> bool {
         false
+    }
+    /// Requests a storage bus clock frequency (e.g. SDMMC1 `25_000..=204_000` kHz).
+    /// Returns the actual applied bus clock in kHz.
+    fn set_clock_khz(&mut self, target_khz: u32) -> Result<u32, HalError> {
+        Ok(target_khz)
+    }
+    /// Gates or ungates the storage bus clock during idle windows.
+    fn set_clock_gated(&mut self, _gated: bool) {}
+    /// Returns the currently active storage bus clock in kHz (`0` if unreported).
+    fn current_clock_khz(&self) -> u32 {
+        0
     }
 }
 

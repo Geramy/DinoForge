@@ -494,3 +494,283 @@ fn tegra_switch_pmic_max17050_bq24193_max77620_and_pwm_fan_curves() {
     assert!(!hot.charging_allowed);
     assert!(!sw.hw.charger_enabled());
 }
+
+fn make_dram_opp_entry(
+    freq_khz: u32,
+    vdd_core_mv: u16,
+    clk_src_emc: u32,
+    flags: u32,
+) -> runtime_abi::DramOppEntry {
+    let mut e = runtime_abi::DramOppEntry::zeroed();
+    e.freq_khz = freq_khz;
+    e.vdd_core_mv = vdd_core_mv;
+    e.flags = flags;
+    e.pll_divm = 2;
+    e.pll_divn = (freq_khz / 19_200).max(1);
+    e.pll_divp = 0;
+    e.clk_src_emc = clk_src_emc;
+    e.emc_rc = 0x28;
+    e.emc_rfc = 0xA0;
+    e.emc_refresh = 0x0600;
+    e
+}
+
+#[test]
+fn tegra_switch_multi_domain_dvfs_ordering_caps_and_untrained_emc_rejection() {
+    use drv_power_universal::devices::tegra_switch_pmic::{
+        CAR_CCLK_BURST_POLICY, CAR_CCLK_POLICY_PLLX, CAR_CLK_SOURCE_EMC, CAR_PLLG_BASE,
+        CAR_PLLM_BASE, CAR_PLLMB_BASE, CAR_PLLX_BASE, EMC_RC, EMC_TIMING_CONTROL,
+        EMC_TIMING_UPDATE, MAX77620_I2C_ADDR, MAX77620_REG_SD0, MAX77620_REG_SD1,
+        MAX77621_I2C_ADDR, MAX77621_REG_VOUT, SwitchDockMode, SwitchDvfsStep,
+        max77620_encode_sd_mv, max77621_encode_vout_mv, open_tegra_switch_pmic,
+    };
+    use kernel_driver_kit::power_crtp::ClockDomain;
+    use runtime_abi::{
+        DRAM_OPP_FLAG_BOOT_ACTIVE, DRAM_OPP_FLAG_DOCKED_ONLY, DRAM_OPP_FLAG_TRAINED,
+        DRAM_STEP_KHZ_133MHZ, DramOppTable, DramPlatformKind,
+    };
+
+    // Mock CAR (0x700 bytes) & EMC (0x100 bytes) MMIO buffers
+    let mut car_buf = vec![0u32; 0x200];
+    let mut emc_buf = vec![0u32; 0x80];
+    let car_base = car_buf.as_mut_ptr() as u64;
+    let emc_base = emc_buf.as_mut_ptr() as u64;
+    let car_mmio = kernel_driver_kit::mmio::MmioRegion::new(car_base);
+    let emc_mmio = kernel_driver_kit::mmio::MmioRegion::new(emc_base);
+
+    let mut sw = open_tegra_switch_pmic(None);
+    sw.hw.attach_dvfs_mmio(Some(car_base), Some(emc_base));
+
+    // 1. CPU ramp-up (1_020_000 -> 1_581_000 kHz in Handheld; 1_785_000 must be capped!)
+    sw.hw.clear_dvfs_log();
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::Cpu, 1_785_000).unwrap(), 1_581_000);
+    assert_eq!(sw.hw.cpu_freq_khz(), 1_581_000);
+    assert_eq!(sw.hw.max77621_vout(), max77621_encode_vout_mv(1_100));
+    assert_eq!(car_mmio.read32(CAR_CCLK_BURST_POLICY), CAR_CCLK_POLICY_PLLX);
+    assert_eq!(car_mmio.read32(CAR_PLLX_BASE), sw.hw.last_pllx_base());
+    // Voltage MUST precede PLL write on ramp-up
+    let log = sw.hw.dvfs_log();
+    assert_eq!(log.len(), 2);
+    assert_eq!(
+        log[0],
+        SwitchDvfsStep::Voltage {
+            addr: MAX77621_I2C_ADDR,
+            reg: MAX77621_REG_VOUT,
+            mv: 1_100,
+        }
+    );
+    assert!(matches!(log[1], SwitchDvfsStep::CpuPll { freq_khz: 1_581_000, .. }));
+    assert!(sw
+        .hw
+        .i2c_log()
+        .iter()
+        .any(|t| t.is_write && t.addr == MAX77621_I2C_ADDR && t.reg == MAX77621_REG_VOUT));
+
+    // CPU ramp-down (1_581_000 -> 306_000 kHz): Frequency MUST precede Voltage
+    sw.hw.clear_dvfs_log();
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::Cpu, 306_000).unwrap(), 306_000);
+    let log = sw.hw.dvfs_log();
+    assert_eq!(log.len(), 2);
+    assert!(matches!(log[0], SwitchDvfsStep::CpuPll { freq_khz: 306_000, .. }));
+    assert_eq!(
+        log[1],
+        SwitchDvfsStep::Voltage {
+            addr: MAX77621_I2C_ADDR,
+            reg: MAX77621_REG_VOUT,
+            mv: 825,
+        }
+    );
+
+    // Turbo or Docked unlocks 1_785_000 kHz CPU boost
+    sw.set_power_mode(SystemPowerMode::Turbo).unwrap();
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::Cpu, 1_785_000).unwrap(), 1_785_000);
+
+    // 2. GPU DVFS: Handheld caps at 384_000 kHz; voltage before freq on ramp-up
+    sw.hw.clear_dvfs_log();
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::Gpu, 768_000).unwrap(), 384_000);
+    let glog = sw.hw.dvfs_log();
+    assert_eq!(glog.len(), 2);
+    assert_eq!(
+        glog[0],
+        SwitchDvfsStep::Voltage {
+            addr: MAX77620_I2C_ADDR,
+            reg: MAX77620_REG_SD1,
+            mv: 925,
+        }
+    );
+    assert!(matches!(glog[1], SwitchDvfsStep::GpuPll { freq_khz: 384_000, .. }));
+    assert_eq!(car_mmio.read32(CAR_PLLG_BASE), sw.hw.last_pllg_base());
+
+    // GPU ramp-down: freq before voltage
+    sw.hw.clear_dvfs_log();
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::Gpu, 76_800).unwrap(), 76_800);
+    let glog = sw.hw.dvfs_log();
+    assert!(matches!(glog[0], SwitchDvfsStep::GpuPll { freq_khz: 76_800, .. }));
+    assert_eq!(
+        glog[1],
+        SwitchDvfsStep::Voltage {
+            addr: MAX77620_I2C_ADDR,
+            reg: MAX77620_REG_SD1,
+            mv: 725,
+        }
+    );
+
+    // 3. DRAM/EMC DVFS: refuse before table load & reject invalid CRC table
+    let mut bad_tbl = DramOppTable::new(DramPlatformKind::Tegra210Erista, 0, 4096, DRAM_STEP_KHZ_133MHZ);
+    bad_tbl.push_opp(make_dram_opp_entry(204_000, 1050, 0x8000_0002, DRAM_OPP_FLAG_TRAINED));
+    // Not sealed -> invalid CRC
+    sw.load_dram_opp_table(&bad_tbl);
+    assert!(!sw.hw.has_dram_opp_table());
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::DramEmc, 1_331_200).unwrap(), 204_000);
+
+    // Untrained-only table (valid CRC, flags = 0) -> strictly refused, zero EMC writes!
+    let mut untrained = DramOppTable::new(DramPlatformKind::Tegra210Erista, 0, 4096, DRAM_STEP_KHZ_133MHZ);
+    untrained.push_opp(make_dram_opp_entry(1_331_200, 1125, 0xDEAD_BEEF, 0));
+    untrained.seal();
+    sw.load_dram_opp_table(&untrained);
+    sw.hw.clear_dvfs_log();
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::DramEmc, 1_331_200).unwrap(), 204_000);
+    assert!(sw.hw.dvfs_log().is_empty());
+    assert_eq!(car_mmio.read32(CAR_CLK_SOURCE_EMC), 0);
+
+    // Valid trained table with 204 MHz (active), 1331.2 MHz (trained), 1600 MHz (docked-only),
+    // and an untrained 1866 MHz entry (must be ignored!)
+    let mut tbl = DramOppTable::new(DramPlatformKind::Tegra210Erista, 0, 4096, DRAM_STEP_KHZ_133MHZ);
+    tbl.push_opp(make_dram_opp_entry(
+        204_000,
+        1050,
+        0x8000_0006,
+        DRAM_OPP_FLAG_TRAINED | DRAM_OPP_FLAG_BOOT_ACTIVE,
+    ));
+    tbl.push_opp(make_dram_opp_entry(1_331_200, 1125, 0x8000_0002, DRAM_OPP_FLAG_TRAINED));
+    tbl.push_opp(make_dram_opp_entry(
+        1_600_000,
+        1150,
+        0x8000_0000,
+        DRAM_OPP_FLAG_TRAINED | DRAM_OPP_FLAG_DOCKED_ONLY,
+    ));
+    tbl.push_opp(make_dram_opp_entry(1_866_000, 1175, 0xBAD0_0000, 0)); // UNTRAINED!
+    tbl.active_opp_idx = 0;
+    tbl.seal();
+    sw.load_dram_opp_table(&tbl);
+
+    // In Handheld mode, requesting 1_600_000 caps to 1_331_200 (docked-only excluded)
+    // and voltage-before-frequency writes MAX77620 SD0 before EMC shadow handoff.
+    sw.hw.clear_dvfs_log();
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::DramEmc, 1_600_000).unwrap(), 1_331_200);
+    let elog = sw.hw.dvfs_log();
+    assert_eq!(elog.len(), 2);
+    assert_eq!(
+        elog[0],
+        SwitchDvfsStep::Voltage {
+            addr: MAX77620_I2C_ADDR,
+            reg: MAX77620_REG_SD0,
+            mv: 1125,
+        }
+    );
+    assert_eq!(
+        elog[1],
+        SwitchDvfsStep::EmcSwitch {
+            freq_khz: 1_331_200,
+            clk_src_emc: 0x8000_0002,
+            use_pllmb: true,
+        }
+    );
+    assert_eq!(sw.hw.max77620_rails().0, max77620_encode_sd_mv(1125));
+    assert_ne!(car_mmio.read32(CAR_PLLMB_BASE), 0);
+    assert_eq!(car_mmio.read32(CAR_CLK_SOURCE_EMC), 0x8000_0002);
+    assert_eq!(emc_mmio.read32(EMC_RC), 0x28);
+    assert_eq!(emc_mmio.read32(EMC_TIMING_CONTROL), EMC_TIMING_UPDATE);
+
+    // Switch to Docked mode -> unlocks 768 MHz GPU and 1600 MHz EMC (ping-pong back to PLL_M),
+    // while still refusing the untrained 1866 MHz entry!
+    sw.hw.set_dock_mode(SwitchDockMode::Docked).unwrap();
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::Gpu, 768_000).unwrap(), 768_000);
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::DramEmc, 1_866_000).unwrap(), 1_600_000);
+    assert_ne!(car_mmio.read32(CAR_PLLM_BASE), 0);
+    assert_eq!(car_mmio.read32(CAR_CLK_SOURCE_EMC), 0x8000_0000);
+
+    // EMC ramp-down: EMC switch precedes SD0 voltage drop
+    sw.hw.clear_dvfs_log();
+    assert_eq!(sw.set_domain_freq_khz(ClockDomain::DramEmc, 204_000).unwrap(), 204_000);
+    let elog = sw.hw.dvfs_log();
+    assert!(matches!(elog[0], SwitchDvfsStep::EmcSwitch { freq_khz: 204_000, .. }));
+    assert_eq!(
+        elog[1],
+        SwitchDvfsStep::Voltage {
+            addr: MAX77620_I2C_ADDR,
+            reg: MAX77620_REG_SD0,
+            mv: 1050,
+        }
+    );
+}
+
+#[test]
+fn amd_apple_and_qcom_multi_domain_dvfs_and_dram_opp_tables() {
+    use drv_power_universal::devices::amd_smu_ec::{
+        SMU_MSG_SET_CPPC_PERF_TARGET, SMU_MSG_SET_HARD_MIN_FCLK_BY_FREQ,
+        SMU_MSG_SET_SOFT_MAX_GFXCLK, decode_amd_cppc_req, open_amd_smu_ec,
+    };
+    use drv_power_universal::devices::apple_smc::{
+        SMC_KEY_CPUP, SMC_KEY_GPUP, SMC_KEY_MCCD, decode_smc_key, open_apple_smc,
+    };
+    use drv_power_universal::devices::qcom_pmic::{
+        PMIC_GLINK_OWNER_RPMH_DVFS, QCOM_DVFS_OP_ADRENO_GMU, QCOM_DVFS_OP_EPSS_CPU,
+        QCOM_DVFS_OP_RPMH_BCM_DDR, QcomPmicVariant, open_qcom_pmic,
+    };
+    use kernel_driver_kit::power_crtp::ClockDomain;
+    use runtime_abi::{DRAM_OPP_FLAG_FIRMWARE_OWNED, DramOppTable, DramPlatformKind};
+
+    // Shared firmware-owned DRAM OPP table
+    let mut fw_tbl = DramOppTable::new(DramPlatformKind::AmdSmuUefi, 0, 65536, 400_000);
+    fw_tbl.push_opp(make_dram_opp_entry(1_600_000, 1050, 0, DRAM_OPP_FLAG_FIRMWARE_OWNED));
+    fw_tbl.push_opp(make_dram_opp_entry(3_200_000, 1100, 0, DRAM_OPP_FLAG_FIRMWARE_OWNED));
+    fw_tbl.push_opp(make_dram_opp_entry(4_000_000, 1125, 0, DRAM_OPP_FLAG_FIRMWARE_OWNED));
+    fw_tbl.active_opp_idx = 0;
+    fw_tbl.seal();
+
+    // 1. AMD Strix Halo SMU/CPPC
+    let mut amd = open_amd_smu_ec(None);
+    amd.load_dram_opp_table(&fw_tbl);
+    assert_eq!(amd.set_domain_freq_khz(ClockDomain::Cpu, 4_800_000).unwrap(), 4_800_000);
+    assert!(decode_amd_cppc_req(amd.hw.last_cppc_req()).2 >= 200);
+    assert_eq!(amd.set_domain_freq_khz(ClockDomain::DramEmc, 3_000_000).unwrap(), 3_200_000);
+    assert_eq!(amd.set_domain_freq_khz(ClockDomain::Gpu, 2_600_000).unwrap(), 2_600_000);
+    let smu = amd.hw.smu_log();
+    assert_eq!(smu[0].opcode, SMU_MSG_SET_CPPC_PERF_TARGET);
+    assert_eq!(smu[0].param, 4800);
+    assert_eq!(smu[1].opcode, SMU_MSG_SET_HARD_MIN_FCLK_BY_FREQ);
+    assert_eq!(smu[1].param, 3200);
+    assert_eq!(smu[2].opcode, SMU_MSG_SET_SOFT_MAX_GFXCLK);
+    assert_eq!(smu[2].param, 2600);
+
+    // 2. Apple Silicon SMC/PMGR
+    let mut apple = open_apple_smc(None);
+    apple.load_dram_opp_table(&fw_tbl);
+    assert_eq!(apple.set_domain_freq_khz(ClockDomain::Cpu, 4_200_000).unwrap(), 4_200_000);
+    assert_eq!(apple.set_domain_freq_khz(ClockDomain::DramEmc, 3_600_000).unwrap(), 4_000_000);
+    assert_eq!(apple.set_domain_freq_khz(ClockDomain::Gpu, 1_500_000).unwrap(), 1_500_000);
+    let tx = apple.hw.mailbox().tx_history();
+    assert_eq!(tx.len(), 3);
+    assert_eq!(decode_smc_key(tx[0]), SMC_KEY_CPUP);
+    assert_eq!(decode_smc_key(tx[1]), SMC_KEY_MCCD);
+    assert_eq!(decode_smc_key(tx[2]), SMC_KEY_GPUP);
+
+    // 3. Qualcomm SM8750 & SM7635 (EPSS CPU, RPMh BCM DDR, Adreno GMU GPU)
+    let mut s25 = open_qcom_pmic(QcomPmicVariant::Sm8750S25Ultra, None);
+    s25.load_dram_opp_table(&fw_tbl);
+    assert_eq!(s25.set_domain_freq_khz(ClockDomain::Cpu, 4_320_000).unwrap(), 4_320_000);
+    assert_eq!(s25.set_domain_freq_khz(ClockDomain::DramEmc, 2_000_000).unwrap(), 3_200_000);
+    assert_eq!(s25.set_domain_freq_khz(ClockDomain::Gpu, 1_100_000).unwrap(), 1_100_000);
+    let gl = s25.hw.glink_log();
+    assert_eq!(gl[0].hdr.owner, PMIC_GLINK_OWNER_RPMH_DVFS);
+    assert_eq!(gl[0].hdr.opcode, QCOM_DVFS_OP_EPSS_CPU);
+    assert_eq!(gl[1].hdr.opcode, QCOM_DVFS_OP_RPMH_BCM_DDR);
+    assert_eq!(gl[1].arg0, 3_200_000);
+    assert_eq!(gl[2].hdr.opcode, QCOM_DVFS_OP_ADRENO_GMU);
+
+    let mut moto = open_qcom_pmic(QcomPmicVariant::Sm7635Edge70Fusion, None);
+    // Clamped to SM7635 max (2.5 GHz CPU, 940 MHz Adreno 810 GPU)
+    assert_eq!(moto.set_domain_freq_khz(ClockDomain::Cpu, 4_000_000).unwrap(), 2_500_000);
+    assert_eq!(moto.set_domain_freq_khz(ClockDomain::Gpu, 1_200_000).unwrap(), 940_000);
+}

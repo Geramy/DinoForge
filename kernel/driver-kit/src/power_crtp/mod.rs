@@ -6,9 +6,15 @@
 //!
 //! Zero `alloc`, zero `dyn` vtables, arch-neutral (`#![no_std]`).
 
+pub mod dvfs;
+pub mod governor;
+pub mod interceptor;
 pub mod policy;
 pub mod types;
 
+pub use dvfs::*;
+pub use governor::*;
+pub use interceptor::*;
 pub use policy::*;
 pub use types::*;
 
@@ -40,6 +46,19 @@ pub trait PowerHw: DriverMeta {
     fn hw_set_fan_duty(&mut self, _duty_pct: u8) -> Result<u32, HalError> {
         Err(HalError::Unsupported)
     }
+
+    /// Requests a live hardware clock frequency (in kHz) for `domain`, returning the actual
+    /// frequency applied in kHz.
+    fn hw_set_domain_freq_khz(
+        &mut self,
+        _domain: ClockDomain,
+        target_khz: u32,
+    ) -> Result<u32, HalError> {
+        Ok(target_khz)
+    }
+
+    /// Loads the bootloader-trained `DramOppTable` (`DFEMC001`) into the power/EMC leaf.
+    fn hw_load_dram_opp_table(&mut self, _table: &runtime_abi::DramOppTable) {}
 }
 
 /// Zero-cost CRTP Power / PMIC / Thermal / Charger Engine (`PowerEngine<H>`).
@@ -134,7 +153,26 @@ impl<H: PowerHw> PowerEngine<H> {
     pub fn set_power_mode(&mut self, mode: SystemPowerMode) -> Result<(), HalError> {
         self.hw.hw_set_power_mode(mode)?;
         self.mode = mode;
+        DEFAULT_DVFS_BUS.set_power_mode(mode);
         Ok(())
+    }
+
+    /// Applies a live frequency target (in kHz) to `domain` via the CRTP power leaf and updates
+    /// the global DVFS telemetry bus.
+    pub fn set_domain_freq_khz(
+        &mut self,
+        domain: ClockDomain,
+        target_khz: u32,
+    ) -> Result<u32, HalError> {
+        let actual = self.hw.hw_set_domain_freq_khz(domain, target_khz)?;
+        DEFAULT_DVFS_BUS.record_applied_freq(domain, target_khz, actual);
+        Ok(actual)
+    }
+
+    /// Installs the bootloader-verified `DramOppTable` (`DFEMC001`) into the power/EMC leaf.
+    pub fn load_dram_opp_table(&mut self, table: &runtime_abi::DramOppTable) {
+        self.hw.hw_load_dram_opp_table(table);
+        DEFAULT_DVFS_BUS.record_dram_table_meta(table);
     }
 
     /// Reads fresh battery telemetry from hardware and updates the JEITA charge policy.

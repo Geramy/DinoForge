@@ -89,10 +89,12 @@ include!(concat!(env!("OUT_DIR"), "/boot_cfg_gen.rs"));
 
 pub fn usleep(us: u32) {
     let start = mmio_read32(TMRUS_CNTR_1US);
-    let (mut spins, limit) = (0u32, us.saturating_mul(128).saturating_add(1024));
+    let (mut ticked, mut spins) = (false, 0u32);
+    let limit = us.saturating_mul(2048).saturating_add(65_536);
     while mmio_read32(TMRUS_CNTR_1US).wrapping_sub(start) < us {
+        if mmio_read32(TMRUS_CNTR_1US) != start { ticked = true; }
         spins = spins.wrapping_add(1);
-        if spins > limit { break; }
+        if (!ticked && spins >= 20_000) || spins >= limit { break; }
     }
 }
 
@@ -129,43 +131,40 @@ pub fn uart_init_and_banner() {
 
 pub fn uart_putc(b: u8) {
     crate::boot_log::record_byte(b);
-    for _ in 0..10_000u32 {
-        if (mmio_read32(UART_A_BASE + 0x14) & (1 << 5)) != 0 { break; }
-    }
+    for _ in 0..10_000u32 { if (mmio_read32(UART_A_BASE + 0x14) & (1 << 5)) != 0 { break; } }
     mmio_write32(UART_A_BASE, b as u32);
 }
-
 pub fn uart_puts(s: &str) { for &b in s.as_bytes() { uart_putc(b); } }
-
 pub fn uart_put_hex32(val: u32) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut shift = 28i32;
-    while shift >= 0 {
-        uart_putc(HEX[((val >> (shift as u32)) & 0xF) as usize]);
-        shift -= 4;
-    }
+    for i in (0..8).rev() { uart_putc(HEX[((val >> (i * 4)) & 0xF) as usize]); }
 }
 
-/// Exact Tegra210 oscillator, SCLK, MC enable, declarative pinmux/GPIO, CL-DVFS & I2C1/I2C5 setup.
+/// Exact Tegra210 MBIST WAR, oscillator, SCLK, MC enable, declarative pinmux/GPIO, CL-DVFS & I2C setup.
 /// Preserves BootROM `CAR_PLLP_BASE` (408 MHz) untouched.
-pub fn bringup_base_clocks_and_resets() {
+pub fn bringup_base_clocks_and_resets(soc_rev: SocRevision) {
     let (car, pmc, mc) = (BOOT_CFG.car_base as u32, BOOT_CFG.pmc_base as u32, BOOT_CFG.mc_base as u32);
 
-    // Clear APB2JTAG/OBS overrides & ensure PLLP_OUT3/4 enabled (408 MHz)
+    // Clear APB2JTAG/OBS overrides & scratch49; run T210 MBIST WAR on real cold-boot Erista.
     mmio_write32(SYSREG_BASE + 0x110, mmio_read32(SYSREG_BASE + 0x110) & 0xFFFF_FF9F);
+    mmio_write32(pmc + 0x244, mmio_read32(pmc + 0x244) & 0xFFFF_FFFC); // PMC_SCRATCH49
+    if soc_rev != SocRevision::T210B01 && ((mmio_read32(APB_MISC_GP_HIDREV) >> 8) & 0xFF) == 0x21 {
+        crate::mbist::mbist_workaround_t210(car);
+    }
     mmio_write32(car + CAR_PLLP_OUTB, 0x0003_0003);
 
-    // mc_enable(): enable MC/EMC clocks, deassert reset, disable AHB redirect
-    mmio_write32(car + CAR_CLK_SOURCE_EMC, 0);
+    // mc_enable(): switch EMC to running PLLP_OUT0 (src 2, NEVER stopped PLLM!), ungate MC/EMC.
+    let emc_src = mmio_read32(car + CAR_CLK_SOURCE_EMC);
+    mmio_write32(car + CAR_CLK_SOURCE_EMC, (emc_src & 0x1FFF_FFFF) | (2 << 29));
     mmio_write32(car + CAR_CLK_ENB_H_SET, (1 << 0) | (1 << 25));
     mmio_write32(car + CAR_CLK_ENB_X_SET, 1 << 14);
     mmio_write32(car + CAR_RST_DEV_H_SET + 4, (1 << 0) | (1 << 25));
     usleep(5);
     if mc != 0 {
-        mmio_write32(mc + 0x65C, 0xFFFF_F000); // MC_IRAM_BOM
-        mmio_write32(mc + 0x660, 0x0000_0000); // MC_IRAM_TOM
+        mmio_write32(car + 0x3A4, mmio_read32(car + 0x3A4) | (1 << 19)); // LVL2_CLK_GATE_OVRD
+        mmio_write32(mc + 0x65C, 0x4000_0000); // MC_IRAM_BOM
+        mmio_write32(mc + 0x660, 0x7FFF_FFFF); // MC_IRAM_TOM
     }
-    mmio_write32(SYSREG_BASE + 0x0E0, mmio_read32(SYSREG_BASE + 0x0E0) & !1);
 
     // _config_oscillators() from Hekate hw_init.c (38.4 MHz crystal -> 19.2 MHz CLK_M -> 204 MHz SCLK)
     mmio_write32(car + CAR_SPARE_REG0, (mmio_read32(car + CAR_SPARE_REG0) & 0xFFFF_FFF3) | 4);
@@ -225,12 +224,16 @@ pub fn bringup_pmic(soc_rev: SocRevision) -> Result<(), &'static str> {
 
     if is_t210 { i2c_write_reg(i2c_base, addr, 0x2B, 0xD0)?; }
     i2c_write_reg(i2c_base, addr, 0x00, 0x92)?; // CNFGGLBL1: disable low-battery shutdown
+    // Power on non-MEM/non-SDMMC1 IO rails before cycling SDMMC1
+    mmio_write32(pmc + PMC_NO_IOPOWER, mmio_read32(pmc + PMC_NO_IOPOWER) & ((1 << 23) | PMC_SDMMC1_IO_RAIL_BIT | (1 << 14)));
     i2c_write_reg(i2c_base, addr, MAX77620_REG_LDO2_CFG, 0x00)?; // Power-cycle SDMMC1 LDO2 off
     gpio_apply(BOOT_CFG.gpio_base as u32, 0x100, 0x00, 4, true, false); // GPIO_E4 LOW
     mmio_write32(pmc + PMC_NO_IOPOWER, mmio_read32(pmc + PMC_NO_IOPOWER) | PMC_SDMMC1_IO_RAIL_BIT);
     let _ = mmio_read32(pmc + PMC_NO_IOPOWER);
     i2c_write_reg(i2c_base, addr, 0x04, 0x40)?; // CNFGBBC: resistor 1K, charger off
     i2c_write_reg(i2c_base, addr, 0x41, 0x58)?; // ONOFFCNFG1: 6s forced shutdown
+    i2c_write_reg(i2c_base, addr, 0x22, 0x05)?; // SD_CFG2: ROVS_EN_SD0 | RSVD (disable SD1 remote sense)
+    mmio_write32(pmc + 0x298, mmio_read32(pmc + 0x298) & !1); // PMC_SCRATCH190: clear WDT_DURING_BR
 
     if is_t210 {
         for &(reg, val) in &[
@@ -249,6 +252,7 @@ pub fn bringup_pmic(soc_rev: SocRevision) -> Result<(), &'static str> {
         if w.delay_us != 0 { usleep(w.delay_us as u32); }
     }
     mmio_write32(car + CAR_SCLK_BURST_POLICY, 0x2000_3333); // BPMP SCLK -> 408 MHz
+    crate::mbist::config_ahb_arbiter();
     Ok(())
 }
 
@@ -292,15 +296,9 @@ pub fn bringup_sdmmc1_pins_power_and_clocks(soc_rev: SocRevision) -> Result<(), 
 fn pmc_ungate_partition(partid: u32) {
     let (pmc, bit) = (BOOT_CFG.pmc_base as u32, 1u32 << (partid & 31));
     if (mmio_read32(pmc + PMC_PWRGATE_STATUS) & bit) != 0 { return; }
-    for _ in 0..5_000u32 {
-        if (mmio_read32(pmc + PMC_PWRGATE_TOGGLE) & (1 << 8)) == 0 { break; }
-        usleep(1);
-    }
+    for _ in 0..5_000u32 { if (mmio_read32(pmc + PMC_PWRGATE_TOGGLE) & (1 << 8)) == 0 { break; } usleep(1); }
     mmio_write32(pmc + PMC_PWRGATE_TOGGLE, (1 << 8) | partid);
-    for _ in 0..5_000u32 {
-        if (mmio_read32(pmc + PMC_PWRGATE_STATUS) & bit) != 0 { break; }
-        usleep(1);
-    }
+    for _ in 0..5_000u32 { if (mmio_read32(pmc + PMC_PWRGATE_STATUS) & bit) != 0 { break; } usleep(1); }
 }
 
 fn clock_enable_pllx(car: u32) {

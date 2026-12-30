@@ -15,11 +15,22 @@ const FAT32_MASK: u32 = 0x0FFF_FFFF;
 
 /// Static block-device read interface for FAT32 and partition parsers (zero `dyn`).
 pub trait BlockSource {
-    fn sector_size(&self) -> usize {
-        512
-    }
+    fn sector_size(&self) -> usize { 512 }
 
     fn read_sector(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), &'static str>;
+
+    /// Reads `count` contiguous sectors starting at `lba` into `buf` (default: `read_sector` loop).
+    fn read_sectors(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), &'static str> {
+        let sec_size = self.sector_size();
+        if buf.len() != (count as usize).saturating_mul(sec_size) {
+            return Err("read_sectors buffer length mismatch");
+        }
+        for s in 0..u64::from(count) {
+            let off = (s as usize) * sec_size;
+            self.read_sector(lba + s, &mut buf[off..off + sec_size])?;
+        }
+        Ok(())
+    }
 }
 
 /// Mounted FAT32 filesystem volume backed by a static generic [`BlockSource`].
@@ -32,6 +43,8 @@ pub struct Fat32Volume<S: BlockSource> {
     data_start_lba: u64,
     root_cluster: u32,
     total_clusters: u32,
+    fat_cache_lba: u64,
+    fat_cache_buf: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +80,7 @@ impl<S: BlockSource> Fat32Volume<S> {
 
         if bytes_per_sector != sector_size
             || sectors_per_cluster == 0
+            || sectors_per_cluster > 128
             || !sectors_per_cluster.is_power_of_two()
             || num_fats == 0
             || root_entries != 0
@@ -77,23 +91,13 @@ impl<S: BlockSource> Fat32Volume<S> {
             return Err("invalid FAT32 BPB geometry");
         }
 
-        let total_sectors = if total_sec_16 != 0 {
-            total_sec_16
-        } else {
-            total_sec_32
-        };
-        let fat_start_lba = partition_lba
-            .checked_add(reserved_sectors)
-            .ok_or("FAT32 fat_start_lba overflow")?;
-        let data_rel_lba = reserved_sectors
-            .checked_add(num_fats.saturating_mul(fat_sz_32))
-            .ok_or("FAT32 data offset overflow")?;
+        let total_sectors = if total_sec_16 != 0 { total_sec_16 } else { total_sec_32 };
+        let fat_start_lba = partition_lba.checked_add(reserved_sectors).ok_or("FAT32 fat_start_lba overflow")?;
+        let data_rel_lba = reserved_sectors.checked_add(num_fats.saturating_mul(fat_sz_32)).ok_or("FAT32 data offset overflow")?;
         if total_sectors <= data_rel_lba {
             return Err("FAT32 total sectors smaller than metadata");
         }
-        let data_start_lba = partition_lba
-            .checked_add(data_rel_lba)
-            .ok_or("FAT32 data_start_lba overflow")?;
+        let data_start_lba = partition_lba.checked_add(data_rel_lba).ok_or("FAT32 data_start_lba overflow")?;
         let data_sectors = total_sectors - data_rel_lba;
         let total_clusters = (data_sectors / u64::from(sectors_per_cluster)) as u32;
         if total_clusters < 1 || root_cluster >= total_clusters + 2 {
@@ -109,43 +113,33 @@ impl<S: BlockSource> Fat32Volume<S> {
             data_start_lba,
             root_cluster,
             total_clusters,
+            fat_cache_lba: u64::MAX,
+            fat_cache_buf: vec![0u8; bytes_per_sector],
         })
     }
 
-    pub fn into_inner(self) -> S {
-        self.source
-    }
-
-    pub const fn partition_lba(&self) -> u64 {
-        self.partition_lba
-    }
-
-    pub const fn cluster_size(&self) -> usize {
-        self.bytes_per_sector * (self.sectors_per_cluster as usize)
-    }
+    pub fn into_inner(self) -> S { self.source }
+    pub const fn partition_lba(&self) -> u64 { self.partition_lba }
+    pub const fn cluster_size(&self) -> usize { self.bytes_per_sector * (self.sectors_per_cluster as usize) }
 
     fn cluster_to_lba(&self, cluster: u32) -> Result<u64, &'static str> {
         if cluster < 2 || cluster >= self.total_clusters + 2 {
             return Err("FAT32 cluster out of bounds");
         }
         let rel = u64::from(cluster - 2).saturating_mul(u64::from(self.sectors_per_cluster));
-        self.data_start_lba
-            .checked_add(rel)
-            .ok_or("FAT32 cluster LBA overflow")
+        self.data_start_lba.checked_add(rel).ok_or("FAT32 cluster LBA overflow")
     }
 
     fn next_cluster(&mut self, cluster: u32) -> Result<Option<u32>, &'static str> {
         let fat_offset = u64::from(cluster) * 4;
-        let sec_offset = fat_offset / (self.bytes_per_sector as u64);
-        let byte_offset = (fat_offset % (self.bytes_per_sector as u64)) as usize;
-        let mut sec = vec![0u8; self.bytes_per_sector];
-        self.source.read_sector(self.fat_start_lba + sec_offset, &mut sec)?;
-        let raw = u32::from_le_bytes([
-            sec[byte_offset],
-            sec[byte_offset + 1],
-            sec[byte_offset + 2],
-            sec[byte_offset + 3],
-        ]) & FAT32_MASK;
+        let lba = self.fat_start_lba + fat_offset / (self.bytes_per_sector as u64);
+        let off = (fat_offset % (self.bytes_per_sector as u64)) as usize;
+        if self.fat_cache_lba != lba {
+            self.source.read_sector(lba, &mut self.fat_cache_buf)?;
+            self.fat_cache_lba = lba;
+        }
+        let b = &self.fat_cache_buf[off..off + 4];
+        let raw = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) & FAT32_MASK;
         if raw >= FAT32_EOC_MIN {
             Ok(None)
         } else if raw < 2 || raw == FAT32_BAD_CLUSTER {
@@ -156,12 +150,16 @@ impl<S: BlockSource> Fat32Volume<S> {
     }
 
     fn read_cluster_into(&mut self, cluster: u32, dst: &mut [u8]) -> Result<(), &'static str> {
-        let lba = self.cluster_to_lba(cluster)?;
+        let mut lba = self.cluster_to_lba(cluster)?;
+        let mut remaining = self.sectors_per_cluster;
         let mut off = 0usize;
-        for s in 0..u64::from(self.sectors_per_cluster) {
-            let end = off + self.bytes_per_sector;
-            self.source.read_sector(lba + s, &mut dst[off..end])?;
-            off = end;
+        while remaining > 0 {
+            let chunk = remaining.min(128) as u16;
+            let bytes = (chunk as usize) * self.bytes_per_sector;
+            self.source.read_sectors(lba, chunk, &mut dst[off..off + bytes])?;
+            lba += u64::from(chunk);
+            off += bytes;
+            remaining -= u32::from(chunk);
         }
         Ok(())
     }

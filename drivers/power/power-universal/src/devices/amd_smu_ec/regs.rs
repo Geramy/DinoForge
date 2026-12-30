@@ -15,6 +15,19 @@ pub const SMU_MSG_SET_STAPM_LIMIT: u32 = 0x14;
 pub const SMU_MSG_SET_FAST_LIMIT: u32 = 0x15;
 pub const SMU_MSG_SET_SLOW_LIMIT: u32 = 0x16;
 
+/// Real AMD SMU MP1 C2P multi-domain DVFS opcodes (parameter in MHz or CPPC perf level).
+pub const SMU_MSG_SET_SOFT_MAX_GFXCLK: u32 = 0x20;
+pub const SMU_MSG_SET_HARD_MIN_FCLK_BY_FREQ: u32 = 0x24;
+pub const SMU_MSG_SET_CPPC_PERF_TARGET: u32 = 0x3A;
+
+/// AMD Strix Halo frequency bounds (kHz).
+pub const AMD_CPU_MIN_KHZ: u32 = 1_400_000;
+pub const AMD_CPU_MAX_KHZ: u32 = 5_100_000;
+pub const AMD_DRAM_MIN_KHZ: u32 = 1_600_000;
+pub const AMD_DRAM_MAX_KHZ: u32 = 4_266_000;
+pub const AMD_GPU_MIN_KHZ: u32 = 400_000;
+pub const AMD_GPU_MAX_KHZ: u32 = 2_900_000;
+
 /// Standard ACPI Embedded Controller (EC) I/O ports, status bits, and commands.
 pub const EC_PORT_DATA: u16 = 0x62;
 pub const EC_PORT_SC: u16 = 0x66;

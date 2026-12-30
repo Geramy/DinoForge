@@ -135,13 +135,18 @@ impl<B: SdhciBus> BlockHw for TegraSdmmcCore<B> {
     fn hw_diag_bits(&self) -> u64 {
         let kind_id = self.backing.kind() as u64;
         let exts = (self.backing.extent_count() as u64).min(0xFFFF);
+        let speed_bits = (self.tuning.mode as u64) & 0x3;
+        let tuned_bit = (self.tuning.tuning_passed as u64) & 0x1;
         (self.init_diag & 0x00FF_FFFF_FFFF)
             | ((self.live_card as u64) << 40)
+            | (speed_bits << 41)
+            | (tuned_bit << 43)
             | ((kind_id & 0xF) << 44)
             | (exts << 48)
     }
 
     fn hw_write_boot_log_mirror(&mut self, bytes: &[u8]) -> bool {
+        self.ensure_clock_ungated();
         self.ensure_probed();
         if !self.live_card {
             return false;
@@ -179,6 +184,18 @@ impl<B: SdhciBus> BlockHw for TegraSdmmcCore<B> {
             }
         }
         true
+    }
+
+    fn hw_set_clock_khz(&mut self, target_khz: u32) -> Result<u32, HalError> {
+        self.set_clock_khz(target_khz)
+    }
+
+    fn hw_set_clock_gated(&mut self, gated: bool) {
+        self.set_clock_gated(gated);
+    }
+
+    fn hw_current_clock_khz(&self) -> u32 {
+        self.current_clock_khz()
     }
 }
 

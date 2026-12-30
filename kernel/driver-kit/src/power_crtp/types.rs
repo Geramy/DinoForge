@@ -10,16 +10,29 @@ pub enum PowerTransport {
 }
 
 /// System-wide power / performance policy profile.
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemPowerMode {
-    UltraSaver,
-    BatterySaver,
-    Balanced,
-    Performance,
-    Turbo,
+    UltraSaver = 0,
+    BatterySaver = 1,
+    Balanced = 2,
+    Performance = 3,
+    Turbo = 4,
 }
 
 impl SystemPowerMode {
+    #[inline]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::UltraSaver,
+            1 => Self::BatterySaver,
+            2 => Self::Balanced,
+            3 => Self::Performance,
+            4 => Self::Turbo,
+            _ => Self::Balanced,
+        }
+    }
+
     /// Target CPU/GPU performance budget percentage for this power mode.
     #[inline]
     pub const fn perf_budget_pct(self) -> u8 {

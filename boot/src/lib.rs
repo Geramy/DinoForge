@@ -7,6 +7,7 @@
 
 extern crate alloc;
 
+pub mod dram_opp;
 pub mod ed25519;
 pub mod elf;
 pub mod kernel_sig;

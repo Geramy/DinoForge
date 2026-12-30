@@ -14,7 +14,8 @@ use crate::syscall::sec_perm::try_auto_consent_net;
 use super::{register_net_poll_ops, zc_net_io_chunk_limit};
 use super::dns_icmp::resolve_arp;
 use super::loopback_irq::{
-    drive_active_nic, is_loopback_dst, pump_loopback_sockets, wait_poll_cycle, zc_owns_live_queues,
+    drive_active_nic, is_loopback_dst, publish_net_pending_queue_hint, pump_loopback_sockets,
+    wait_poll_cycle, zc_owns_live_queues,
 };
 use super::socket_ctrl::maybe_send_window_update;
 
@@ -94,6 +95,7 @@ pub(crate) fn handle_net_send<A: Arch, P: PlatformDevices>(
     if queued == 0 && !tx.is_empty() {
         return Errno::Again as isize;
     }
+    publish_net_pending_queue_hint(&st.sockets);
     let local_ip = st.net_status.ipv4;
     if is_loopback_dst(remote_ip, local_ip) {
         let now_ns = A::now_ns();
@@ -354,6 +356,7 @@ pub(crate) fn net_socket_sendfile_bytes<A: Arch, P: PlatformDevices>(
     if queued == 0 && !tx.is_empty() {
         return Err(Errno::Again);
     }
+    publish_net_pending_queue_hint(&st.sockets);
     let local_ip = st.net_status.ipv4;
     if is_loopback_dst(remote_ip, local_ip) {
         let now_ns = A::now_ns();

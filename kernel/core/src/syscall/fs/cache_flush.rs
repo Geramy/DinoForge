@@ -19,6 +19,11 @@ fn flush_single_to_dinofs<P: PlatformDevices>(
     data: &[u8],
     explicit_mode: Option<u32>,
 ) -> Result<(), HalError> {
+    kernel_driver_kit::power_crtp::record_driver_activity(
+        kernel_driver_kit::power_crtp::ClockDomain::Storage,
+        data.len().min(u32::MAX as usize) as u32,
+        1,
+    );
     with_fs_blk::<P, _>(0, |fs_opt, blk_opt| {
         let Some(fs) = fs_opt else {
             return Err(HalError::NotMapped);

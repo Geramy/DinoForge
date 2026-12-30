@@ -9,8 +9,7 @@ use boot_board_tegra210_switch1::devices::pmic::{
 use boot_board_tegra210_switch1::devices::regs::*;
 use boot_board_tegra210_switch1::devices::sdmmc::{
     SDHCI_BUF_DATA_PORT, SDHCI_BUFFER_READ_READY, SDHCI_HOST_4BIT, SDHCI_HOST_CTRL,
-    SDHCI_HOST_HIGHSPEED, SDHCI_INT_CMD_COMPLETE, SDHCI_INT_STATUS, SDHCI_INT_XFER_COMPLETE,
-    SDHCI_RESPONSE_0,
+    SDHCI_INT_CMD_COMPLETE, SDHCI_INT_STATUS, SDHCI_INT_XFER_COMPLETE, SDHCI_RESPONSE_0,
 };
 use boot_board_tegra210_switch1::{
     CarPmcController, CarPmcMmioConfig, EmcMcController, Gicv2Init, Max77620Pmic,
@@ -229,9 +228,10 @@ fn pmic_emc_display_and_sdmmc_profile_driven_bringup() {
     sd_mmio[(SDHCI_BUF_DATA_PORT / 4) as usize] = 0xDEAD_BEEF;
     let mut sd_live = TegraSdmmc1::new(sd_mmio.as_mut_ptr() as u64);
     sd_live.init_card(&cfg.storage).unwrap();
+    // Static RAM mock does not negotiate CMD6 High-Speed -> must remain 4-bit Default Speed
     assert_eq!(
         (sd_mmio[(SDHCI_HOST_CTRL / 4) as usize] & 0xFF) as u8,
-        SDHCI_HOST_4BIT | SDHCI_HOST_HIGHSPEED
+        SDHCI_HOST_4BIT
     );
     sd_mmio[(SDHCI_INT_STATUS / 4) as usize] =
         SDHCI_INT_CMD_COMPLETE | SDHCI_BUFFER_READ_READY | SDHCI_INT_XFER_COMPLETE;

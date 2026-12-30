@@ -105,6 +105,9 @@ impl<C: TaskContext> Scheduler<C> {
             }
         }
         self.refresh_cpu_summary(cpu_id);
+        if tick_elapsed {
+            self.publish_sched_load_to_dvfs();
+        }
         self.need_resched[cpu]
     }
 
@@ -136,8 +139,37 @@ impl<C: TaskContext> Scheduler<C> {
             }
             self.refresh_cpu_summary(cpu as u16);
         }
+        self.publish_sched_load_to_dvfs();
 
         any_resched
+    }
+
+    fn publish_sched_load_to_dvfs(&self) {
+        let (mut total, mut busy) = (0usize, 0usize);
+        for c in 0..self.topology.num_cores() {
+            if self.topology.role(c) != CoreRole::Offline {
+                total += 1;
+                if self.current_per_cpu[c].is_some_and(|i| self.task_at(i).state == TaskState::Running) {
+                    busy += 1;
+                }
+            }
+        }
+        let eff = total.max(1);
+        let (mut runnable, mut urgent) = (0usize, false);
+        for i in 0..self.allocated_task_len() {
+            let t = self.task_at(i);
+            if matches!(t.state, TaskState::Ready | TaskState::Running) {
+                runnable += 1;
+                urgent |= t.is_realtime_or_ui || t.priority >= RT_URGENT_PRIORITY_THRESHOLD || t.irq_front_boost;
+            }
+        }
+        kernel_driver_kit::power_crtp::record_sched_load(
+            ((busy * 100) / eff) as u8,
+            runnable.min(u16::MAX as usize) as u16,
+            urgent,
+            eff.saturating_sub(busy) as u16,
+            eff as u16,
+        );
     }
 
     /// Selects and activates the next runnable task slot index for `cpu_id`, enforcing

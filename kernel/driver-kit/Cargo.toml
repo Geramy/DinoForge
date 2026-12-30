@@ -9,6 +9,7 @@ drv-pci = { path = "../../drivers/bus/pci" }
 kernel-crypto-pki = { path = "../crypto-pki" }
 kernel-hal = { path = "../hal" }
 kernel-net = { path = "../net" }
+runtime-abi = { path = "../../runtime/abi" }
 
 [dev-dependencies]
 kernel-dino-fs = { path = "../fs/dino-fs" }

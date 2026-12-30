@@ -253,6 +253,9 @@ fn m0_frozen_syscalls_roundtrip_and_new_layouts_match_c_header() {
         (139, SyscallNr::VmoMadvise),
         (140, SyscallNr::MemfdCreate),
         (141, SyscallNr::FsFcntl),
+        (142, SyscallNr::PowerSetMode),
+        (143, SyscallNr::PowerGetState),
+        (144, SyscallNr::DvfsVote),
     ];
 
     for &(num, variant) in expected {
@@ -260,7 +263,7 @@ fn m0_frozen_syscalls_roundtrip_and_new_layouts_match_c_header() {
         assert_eq!(SyscallNr::from_u64(num), Some(variant));
         assert_eq!(SyscallNr::try_from(num), Ok(variant));
     }
-    for gap in [29u64, 30, 31, 39, 45, 63, 73, 78, 79, 92, 95, 142, u64::MAX] {
+    for gap in [29u64, 30, 31, 39, 45, 63, 73, 78, 79, 92, 95, 145, u64::MAX] {
         assert_eq!(SyscallNr::from_u64(gap), None);
         assert_eq!(SyscallNr::try_from(gap), Err(Errno::NoSys));
     }

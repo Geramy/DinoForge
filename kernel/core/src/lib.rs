@@ -15,6 +15,7 @@ pub mod elf_audit;
 pub mod mm;
 pub mod net_runtime;
 pub mod pipe;
+pub mod power;
 pub mod sandbox;
 pub mod sched;
 pub mod state;

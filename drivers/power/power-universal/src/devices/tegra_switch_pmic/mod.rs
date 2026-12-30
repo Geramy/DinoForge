@@ -13,18 +13,21 @@
 //! Pure `#![no_std]`, zero `alloc`, zero `dyn`, zero `#[cfg(target_arch)]`.
 
 
+mod dvfs;
 mod power_hw;
 mod regs;
+pub use dvfs::*;
 pub use power_hw::*;
 pub use regs::*;
 
 use kernel_driver_kit::mmio::MmioRegion;
 use kernel_driver_kit::power_crtp::{
-    FanCurvePoint, PowerEngine, 
+    FanCurvePoint, PowerEngine,
     SystemPowerMode, ThermalZone,
 };
 use kernel_driver_kit::{DriverKind, DriverMeta};
 use kernel_hal::HalError;
+use runtime_abi::DramOppTable;
 
 /// Concrete CRTP Nintendo Switch 1 PMIC / Charger / Fuel Gauge / Fan engine.
 pub type TegraSwitchPmicDevice = PowerEngine<TegraSwitchPmicHw>;
@@ -52,16 +55,33 @@ pub struct TegraSwitchPmicHw {
     pub(super) bq_sys_status: u8,
     pub(super) active_charge_limit_watts: u16,
     pub(super) charger_enabled: bool,
-    // MAX77620 PMIC rails (SD0 CPU / SD1 GPU voltage selectors)
+    // MAX77620 PMIC rails (SD0 VDD_CORE / SD1 VDD_GPU) & MAX77621 (VDD_CPU)
     pub(super) max77620_sd0_vsel: u8,
     pub(super) max77620_sd1_vsel: u8,
+    pub(super) max77621_vout: u8,
+    // Tegra210 CAR / EMC DVFS state & CRC-verified bootloader DRAM OPP table
+    pub(super) car_mmio: Option<MmioRegion>,
+    pub(super) emc_mmio: Option<MmioRegion>,
+    pub(super) dram_opp_table: Option<DramOppTable>,
+    pub(super) cpu_freq_khz: u32,
+    pub(super) cpu_vdd_mv: u16,
+    pub(super) gpu_freq_khz: u32,
+    pub(super) gpu_vdd_mv: u16,
+    pub(super) emc_freq_khz: u32,
+    pub(super) emc_vdd_core_mv: u16,
+    pub(super) emc_use_pllmb: bool,
+    pub(super) last_pllx_base: u32,
+    pub(super) last_pllg_base: u32,
+    pub(super) last_clk_src_emc: u32,
     // Tegra PWM Fan & Backlight state
     pub(super) last_fan_pwm_csr: u32,
     pub(super) last_backlight_pwm_csr: u32,
     pub(super) zones: [ThermalZone; 3],
-    // Recorded I2C register log for diagnostics & verification
+    // Recorded I2C & DVFS step logs for diagnostics & ordering verification
     pub(super) i2c_log: [SwitchI2cTransaction; SWITCH_I2C_LOG_CAP],
     pub(super) i2c_tx_count: usize,
+    pub(super) dvfs_log: [SwitchDvfsStep; SWITCH_DVFS_LOG_CAP],
+    pub(super) dvfs_tx_count: usize,
 }
 
 impl DriverMeta for TegraSwitchPmicHw {
@@ -98,8 +118,22 @@ impl TegraSwitchPmicHw {
             bq_sys_status: 0x64,  // Adapter port + Fast Charging + PG_STAT
             active_charge_limit_watts: SWITCH_HANDHELD_MAX_WATTS,
             charger_enabled: true,
-            max77620_sd0_vsel: 0x28, // ~1.00V CPU rail
-            max77620_sd1_vsel: 0x20, // ~0.90V GPU rail
+            max77620_sd0_vsel: 0x28, // ~1.10V VDD_CORE rail
+            max77620_sd1_vsel: 0x20, // ~1.00V VDD_GPU rail
+            max77621_vout: max77621_encode_vout_mv(950),
+            car_mmio: None,
+            emc_mmio: None,
+            dram_opp_table: None,
+            cpu_freq_khz: 1_020_000,
+            cpu_vdd_mv: 950,
+            gpu_freq_khz: 307_200,
+            gpu_vdd_mv: 850,
+            emc_freq_khz: 204_000,
+            emc_vdd_core_mv: 1_050,
+            emc_use_pllmb: false,
+            last_pllx_base: 0,
+            last_pllg_base: 0,
+            last_clk_src_emc: 0,
             last_fan_pwm_csr: 0,
             last_backlight_pwm_csr: 0,
             zones: [
@@ -129,6 +163,8 @@ impl TegraSwitchPmicHw {
                 is_write: false,
             }; SWITCH_I2C_LOG_CAP],
             i2c_tx_count: 0,
+            dvfs_log: [SwitchDvfsStep::None; SWITCH_DVFS_LOG_CAP],
+            dvfs_tx_count: 0,
         }
     }
 
@@ -187,6 +223,30 @@ impl TegraSwitchPmicHw {
     pub fn i2c_log(&self) -> &[SwitchI2cTransaction] {
         let len = self.i2c_tx_count.min(SWITCH_I2C_LOG_CAP);
         &self.i2c_log[..len]
+    }
+
+    /// Attaches optional Tegra210 `CAR` (`0x6000_6000`) and `EMC` (`0x7001_B000`) MMIO bases.
+    pub fn attach_dvfs_mmio(&mut self, car_base: Option<u64>, emc_base: Option<u64>) {
+        self.car_mmio = car_base.map(MmioRegion::new);
+        self.emc_mmio = emc_base.map(MmioRegion::new);
+    }
+
+    pub const fn cpu_freq_khz(&self) -> u32 { self.cpu_freq_khz }
+    pub const fn gpu_freq_khz(&self) -> u32 { self.gpu_freq_khz }
+    pub const fn emc_freq_khz(&self) -> u32 { self.emc_freq_khz }
+    pub const fn max77621_vout(&self) -> u8 { self.max77621_vout }
+    pub const fn last_pllx_base(&self) -> u32 { self.last_pllx_base }
+    pub const fn last_pllg_base(&self) -> u32 { self.last_pllg_base }
+    pub const fn last_clk_src_emc(&self) -> u32 { self.last_clk_src_emc }
+    pub const fn has_dram_opp_table(&self) -> bool { self.dram_opp_table.is_some() }
+
+    pub fn dvfs_log(&self) -> &[SwitchDvfsStep] {
+        let len = self.dvfs_tx_count.min(SWITCH_DVFS_LOG_CAP);
+        &self.dvfs_log[..len]
+    }
+
+    pub fn clear_dvfs_log(&mut self) {
+        self.dvfs_tx_count = 0;
     }
 
     /// Updates raw MAX17050 fuel gauge registers (useful for hardware sync & deterministic tests).
@@ -263,11 +323,17 @@ impl TegraSwitchPmicHw {
         self.i2c_tx_count = self.i2c_tx_count.saturating_add(1);
     }
 
-    fn i2c_write(&mut self, addr: u8, reg: u8, value: u16) {
+    pub(super) fn record_dvfs(&mut self, step: SwitchDvfsStep) {
+        let slot = self.dvfs_tx_count % SWITCH_DVFS_LOG_CAP;
+        self.dvfs_log[slot] = step;
+        self.dvfs_tx_count = self.dvfs_tx_count.saturating_add(1);
+    }
+
+    pub(super) fn i2c_write(&mut self, addr: u8, reg: u8, value: u16) {
         self.record_i2c(addr, reg, value, true);
     }
 
-    fn i2c_read(&mut self, addr: u8, reg: u8, value: u16) -> u16 {
+    pub(super) fn i2c_read(&mut self, addr: u8, reg: u8, value: u16) -> u16 {
         self.record_i2c(addr, reg, value, false);
         value
     }

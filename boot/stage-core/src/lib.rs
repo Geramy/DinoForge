@@ -41,8 +41,8 @@ pub use elf_load::{
 pub use fat32::{BlockSource, Fat32Volume};
 pub use fdt::{FDT_MAGIC, FdtHeader, FdtMemoryRange, FdtUartInfo, FdtView};
 pub use handoff::{
-    BootInfoParams, build_and_write_boot_info, jump_to_kernel_entry, stage_verify_handoff,
-    write_exit_memory_map,
+    BootInfoParams, build_and_write_boot_info, jump_to_kernel_entry, stage_boot_log_handoff,
+    stage_dram_opp_handoff, stage_verify_handoff, write_exit_memory_map,
 };
 pub use paging::{
     FramePool, PTE_DEVICE, PTE_NO_EXECUTE, PTE_WC, PTE_WRITABLE, PageTableBuilder,

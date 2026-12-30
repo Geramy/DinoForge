@@ -5,6 +5,9 @@
 
 use crate::devices::car_pmc::{CarPmcController, CarPmcMmioConfig};
 use crate::devices::display::TegraDisplay;
+use crate::devices::dram_train::{
+    MmioDramTrainBus, TegraDramOppTrainer, format_dram_opp_summary,
+};
 use crate::devices::emc_mc::{DramInitResult, EmcMcController, MC_EMEM_CFG, dram_vendor_for_strap};
 use crate::devices::pmic::{Max77620Pmic, Max77620RailState};
 use crate::devices::regs::{
@@ -15,12 +18,8 @@ use crate::devices::regs::{
 use crate::devices::sdmmc::TegraSdmmc1;
 use crate::el3_psci::{Gicv2Init, RESIDENT_EL3_MONITOR_BASE, RESIDENT_EL3_RESERVED_SIZE};
 use crate::sysconfig_handoff::stage_sysconfig_handoff;
-use boot_stage_core::board::{
-    BoardMemoryRegion, BootFileId, KernelJumpArgs, PhysSlice, PlatformBootBoard,
-};
-use boot_stage_core::config::{
-    BootStageConfig, BootStorageKind, RamProfile, RegWrite32, SocRevision,
-};
+use boot_stage_core::board::{BoardMemoryRegion, BootFileId, KernelJumpArgs, PhysSlice, PlatformBootBoard};
+use boot_stage_core::config::{BootStageConfig, BootStorageKind, RamProfile, RegWrite32, SocRevision};
 use boot_stage_core::core::derive_hw_fingerprint;
 use boot_stage_core::elf_load::EM_AARCH64;
 use boot_stage_core::fat32::{BlockSource, Fat32Volume};
@@ -29,8 +28,8 @@ use boot_stage_core::pki_verify::BootVerifyOutcome;
 use boot_stage_core::ramdisk::{SliceBlockSource, find_esp_partition};
 use kernel_driver_kit::mmio::MmioRegion;
 use runtime_abi::{
-    EarlyUartKind, FirmwareTableKind, FramebufferInfo, MemoryKind, PixelFormat,
-    SWITCH1_BOOT_LOG_PHYS_BASE, append_raw_boot_log_ring,
+    DramOppTable, EarlyUartKind, FirmwareTableKind, FramebufferInfo, MemoryKind, PixelFormat,
+    SWITCH1_BOOT_LOG_PHYS_BASE, SWITCH1_DRAM_OPP_PHYS_BASE, append_raw_boot_log_ring,
 };
 
 /// Auxiliary platform addresses & execution controls supplied by FDT / bare-metal entry / tests.
@@ -86,6 +85,9 @@ impl BlockSource for StorageSource<'_> {
     fn read_sector(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), &'static str> {
         match self { Self::Sdmmc(s) => s.read_sector(lba, buf), Self::Slice(s) => s.read_sector(lba, buf) }
     }
+    fn read_sectors(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), &'static str> {
+        match self { Self::Sdmmc(s) => s.read_sectors(lba, count, buf), Self::Slice(s) => s.read_sectors(lba, count, buf) }
+    }
 }
 
 /// Profile-driven `PlatformBootBoard` for NVIDIA Tegra X1 (`T210` / `T210B01`).
@@ -105,6 +107,8 @@ pub struct Tegra210Board<'a> {
     log_bytes: usize,
     last_jump: Option<KernelJumpArgs>,
     bringup_report: Option<TegraBringupReport>,
+    dram_opp_table: Option<DramOppTable>,
+    dram_opp_phys: Option<u64>,
     uart_kind_override: Option<EarlyUartKind>,
 }
 
@@ -116,7 +120,8 @@ impl<'a> Tegra210Board<'a> {
             dram_base: cfg.memory_training.dram_base, dram_size_bytes: dram_size,
             framebuffer: None, sdmmc: TegraSdmmc1::from_config(cfg), slice_disk: None,
             dsi_init_seq: &[], dc_init_seq: &[], pool_offset: 0, log_bytes: 0,
-            last_jump: None, bringup_report: None, uart_kind_override: None,
+            last_jump: None, bringup_report: None, dram_opp_table: None, dram_opp_phys: None,
+            uart_kind_override: None,
         }
     }
 
@@ -128,6 +133,7 @@ impl<'a> Tegra210Board<'a> {
     }
     pub const fn last_jump(&self) -> Option<KernelJumpArgs> { self.last_jump }
     pub const fn bringup_report(&self) -> Option<TegraBringupReport> { self.bringup_report }
+    pub const fn dram_opp_table(&self) -> Option<&DramOppTable> { self.dram_opp_table.as_ref() }
     pub const fn log_bytes(&self) -> usize { self.log_bytes }
 
     /// Runs full Tegra X1 cold-boot bring-up (IRAM/detached tests only; NEVER call from DRAM).
@@ -182,6 +188,7 @@ impl<'a> Tegra210Board<'a> {
         };
         self.dram_base = dram.dram_base;
         self.dram_size_bytes = dram.dram_size_bytes;
+        self.train_stage1_dram_opps(emem_mib);
         let pmic_state = Max77620RailState {
             vdd_core_mv: self.cfg.pmic.vdd_core_mv, vdd_mem_mv: self.cfg.pmic.vdd_mem_mv,
             vddq_mv: self.cfg.pmic.vddq_mv, writes_applied: 0, initialized: true,
@@ -189,34 +196,38 @@ impl<'a> Tegra210Board<'a> {
         self.finish_peripherals(pmic_state, dram)
     }
 
-    fn car_mmio_cfg(&self) -> CarPmcMmioConfig {
-        CarPmcMmioConfig::from_boot_config(
-            self.cfg, self.aux.flow_base, self.aux.sb_base,
-            self.aux.apb_misc_base, self.aux.fuse_base,
-        )
+    fn train_stage1_dram_opps(&mut self, emem_mib: u32) {
+        let live_dram = self.aux.live_uart && self.dram_base == RESIDENT_EL3_MONITOR_BASE;
+        let trainer = TegraDramOppTrainer::new(self.soc_rev, self.strap_id, emem_mib);
+        let mut bus = MmioDramTrainBus::from_config(self.cfg, live_dram);
+        let table = trainer.train_and_build_table(&mut bus);
+        if live_dram {
+            unsafe { TegraDramOppTrainer::write_handoff(SWITCH1_DRAM_OPP_PHYS_BASE, &table) };
+            self.dram_opp_phys = Some(SWITCH1_DRAM_OPP_PHYS_BASE);
+        }
+        let mut buf = [0u8; 128];
+        let line = format_dram_opp_summary(self.soc_rev, &table, &mut buf);
+        self.log_str(line);
+        self.dram_opp_table = Some(table);
     }
 
-    fn finish_peripherals(
-        &mut self, pmic: Max77620RailState, dram: DramInitResult,
-    ) -> Result<TegraBringupReport, &'static str> {
+    fn car_mmio_cfg(&self) -> CarPmcMmioConfig {
+        CarPmcMmioConfig::from_boot_config(self.cfg, self.aux.flow_base, self.aux.sb_base, self.aux.apb_misc_base, self.aux.fuse_base)
+    }
+
+    fn finish_peripherals(&mut self, pmic: Max77620RailState, dram: DramInitResult) -> Result<TegraBringupReport, &'static str> {
         let sdmmc_ready = if self.cfg.storage.kind == BootStorageKind::Sdmmc {
+            self.sdmmc.set_soc_rev(self.soc_rev);
             self.sdmmc.init_card(&self.cfg.storage)?;
             true
         } else { false };
         let mut disp = TegraDisplay::from_config(self.cfg);
-        let fb = disp.init_from_config(
-            &self.cfg.display, self.hhdm_offset(), PixelFormat::Bgr888, self.dsi_init_seq, self.dc_init_seq,
-        )?;
+        let fb = disp.init_from_config(&self.cfg.display, self.hhdm_offset(), PixelFormat::Bgr888, self.dsi_init_seq, self.dc_init_seq)?;
         self.framebuffer = fb;
-        let mut gic = Gicv2Init::new(
-            (self.aux.gicd_base != 0).then_some(self.aux.gicd_base),
-            (self.aux.gicc_base != 0).then_some(self.aux.gicc_base),
-        );
+        let mut gic = Gicv2Init::new((self.aux.gicd_base != 0).then_some(self.aux.gicd_base), (self.aux.gicc_base != 0).then_some(self.aux.gicc_base));
         let gic_irqs = gic.init_distributor();
         gic.init_cpu_interface();
-        let report = TegraBringupReport {
-            soc_rev: self.soc_rev, strap_id: self.strap_id, pmic, dram, sdmmc_ready, framebuffer: fb, gic_irqs,
-        };
+        let report = TegraBringupReport { soc_rev: self.soc_rev, strap_id: self.strap_id, pmic, dram, sdmmc_ready, framebuffer: fb, gic_irqs };
         self.bringup_report = Some(report);
         Ok(report)
     }
@@ -224,9 +235,7 @@ impl<'a> Tegra210Board<'a> {
     fn resolve_file_path<'b>(&self, file: BootFileId, buf: &'b mut [u8; 128]) -> &'b str {
         let subdir = self.cfg.storage.esp_subdir.trim_matches(['/', '\\']);
         let filename = file.posix_path().rsplit('/').next().unwrap_or("");
-        if subdir.is_empty() || subdir.eq_ignore_ascii_case("EFI/DINOFORGE") {
-            return file.posix_path();
-        }
+        if subdir.is_empty() || subdir.eq_ignore_ascii_case("EFI/DINOFORGE") { return file.posix_path(); }
         let mut len = 0usize;
         for b in subdir.bytes().chain(core::iter::once(b'/')).chain(filename.bytes()) {
             if len < buf.len() { buf[len] = b; len += 1; }
@@ -301,13 +310,9 @@ impl PlatformBootBoard for Tegra210Board<'_> {
     fn load_boot_file(&mut self, file: BootFileId) -> Result<Option<PhysSlice>, &'static str> {
         let mut path_buf = [0u8; 128];
         let path = self.resolve_file_path(file, &mut path_buf);
-        let mut source = if let Some(img) = self.slice_disk {
-            StorageSource::Slice(SliceBlockSource::new(img, 512))
-        } else if self.sdmmc.is_initialized() {
-            StorageSource::Sdmmc(self.sdmmc)
-        } else {
-            return Ok(None);
-        };
+        let mut source = if let Some(img) = self.slice_disk { StorageSource::Slice(SliceBlockSource::new(img, 512)) }
+            else if self.sdmmc.is_initialized() { StorageSource::Sdmmc(self.sdmmc) }
+            else { return Ok(None); };
         let part = find_esp_partition(&mut source)?;
         let mut vol = Fat32Volume::mount(source, part.first_lba)?;
         match vol.read_file_into_pages(self, path) {
@@ -356,11 +361,9 @@ impl PlatformBootBoard for Tegra210Board<'_> {
         }
         if let Some((fb_s, fb_e)) = fb_span { push(out, &mut idx, fb_s, fb_e - fb_s, MemoryKind::Framebuffer, false, true, false); }
         for base in [
-            self.cfg.car_base, self.cfg.pmc_base, self.cfg.mc_base, self.cfg.emc_base,
-            self.cfg.sdmmc_base, self.cfg.dc_base, self.cfg.dsi_base, self.aux.gicd_base, self.aux.gicc_base, self.aux.uart_base,
-        ] {
-            if base != 0 { push(out, &mut idx, base & !0xFFF, 0x1_0000, MemoryKind::Mmio, false, false, true); }
-        }
+            self.cfg.car_base, self.cfg.pmc_base, self.cfg.mc_base, self.cfg.emc_base, self.cfg.sdmmc_base,
+            self.cfg.dc_base, self.cfg.dsi_base, self.aux.gicd_base, self.aux.gicc_base, self.aux.uart_base,
+        ] { if base != 0 { push(out, &mut idx, base & !0xFFF, 0x1_0000, MemoryKind::Mmio, false, false, true); } }
         for i in 1..idx {
             let (key, mut j) = (out[i], i);
             while j > 0 && out[j - 1].base > key.base { out[j] = out[j - 1]; j -= 1; }
@@ -380,19 +383,11 @@ impl PlatformBootBoard for Tegra210Board<'_> {
         Ok(w)
     }
 
-    fn exit_boot_services_and_final_map(&mut self, out: &mut [BoardMemoryRegion]) -> Result<usize, &'static str> {
-        self.memory_map_snapshot(out)
-    }
-    fn early_boot_log_phys(&self) -> Option<u64> {
-        (self.aux.live_uart && self.dram_base == RESIDENT_EL3_MONITOR_BASE).then_some(SWITCH1_BOOT_LOG_PHYS_BASE)
-    }
-    fn stage_platform_handoffs(
-        &mut self, pt: &mut PageTableBuilder, usable_ram_bytes: u64, verify_outcome: &BootVerifyOutcome,
-    ) -> Result<(), &'static str> {
+    fn exit_boot_services_and_final_map(&mut self, out: &mut [BoardMemoryRegion]) -> Result<usize, &'static str> { self.memory_map_snapshot(out) }
+    fn early_boot_log_phys(&self) -> Option<u64> { (self.aux.live_uart && self.dram_base == RESIDENT_EL3_MONITOR_BASE).then_some(SWITCH1_BOOT_LOG_PHYS_BASE) }
+    fn dram_opp_handoff_phys(&self) -> Option<u64> { self.dram_opp_phys }
+    fn stage_platform_handoffs(&mut self, pt: &mut PageTableBuilder, usable_ram_bytes: u64, verify_outcome: &BootVerifyOutcome) -> Result<(), &'static str> {
         stage_sysconfig_handoff(self, pt, usable_ram_bytes, verify_outcome)
     }
-    fn jump_to_kernel(&mut self, args: &KernelJumpArgs) -> Result<(), &'static str> {
-        self.last_jump = Some(*args);
-        Ok(())
-    }
+    fn jump_to_kernel(&mut self, args: &KernelJumpArgs) -> Result<(), &'static str> { self.last_jump = Some(*args); Ok(()) }
 }

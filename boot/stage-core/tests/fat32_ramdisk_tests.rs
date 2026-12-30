@@ -1,5 +1,6 @@
 use boot_stage_core::{
-    EFI_SYSTEM_PARTITION_GUID, Fat32Volume, RamdiskTarView, SliceBlockSource, find_esp_partition,
+    BlockSource, EFI_SYSTEM_PARTITION_GUID, Fat32Volume, RamdiskTarView, SliceBlockSource,
+    find_esp_partition,
 };
 
 fn build_gpt_fat32_disk(kernel_bytes: &[u8], policy_bytes: &[u8]) -> Vec<u8> {
@@ -189,4 +190,139 @@ fn ramdisk_tar_view_finds_entries() {
     );
     assert_eq!(view.find_file("/KERNEL.ELF"), Some(&b"\x7fELF_TEST"[..]));
     assert_eq!(view.find_file("missing.bin"), None);
+}
+
+struct CountingBlockSource<'a> {
+    inner: SliceBlockSource<'a>,
+    single_reads: usize,
+    multi_reads: usize,
+    max_chunk_sectors: u16,
+}
+
+impl<'a> CountingBlockSource<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            inner: SliceBlockSource::new(bytes, 512),
+            single_reads: 0,
+            multi_reads: 0,
+            max_chunk_sectors: 0,
+        }
+    }
+}
+
+impl BlockSource for CountingBlockSource<'_> {
+    fn sector_size(&self) -> usize {
+        512
+    }
+
+    fn read_sector(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+        self.single_reads += 1;
+        self.inner.read_sector(lba, buf)
+    }
+
+    fn read_sectors(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), &'static str> {
+        if count > 1 {
+            self.multi_reads += 1;
+        } else {
+            self.single_reads += 1;
+        }
+        self.max_chunk_sectors = self.max_chunk_sectors.max(count);
+        for s in 0..u64::from(count) {
+            let off = (s as usize) * 512;
+            self.inner.read_sector(lba + s, &mut buf[off..off + 512])?;
+        }
+        Ok(())
+    }
+}
+
+fn build_mbr_fat32_spc(spc: usize, payload: &[u8]) -> Vec<u8> {
+    let part_lba = 2048usize;
+    let reserved = 32usize;
+    let fat_secs = 32usize;
+    let data_lba = part_lba + reserved + fat_secs;
+    let csize = spc * 512;
+    let file_clusters = payload.len().div_ceil(csize).max(1);
+    let total_clusters = 4 + file_clusters + 2;
+    let total_secs = data_lba + total_clusters * spc;
+    let mut img = vec![0u8; total_secs * 512];
+
+    img[510] = 0x55;
+    img[511] = 0xAA;
+    img[446 + 4] = 0x0C;
+    img[446 + 8..446 + 12].copy_from_slice(&(part_lba as u32).to_le_bytes());
+    img[446 + 12..446 + 16].copy_from_slice(&((total_secs - part_lba) as u32).to_le_bytes());
+
+    let bpb = &mut img[part_lba * 512..(part_lba + 1) * 512];
+    bpb[11..13].copy_from_slice(&512u16.to_le_bytes());
+    bpb[13] = spc as u8;
+    bpb[14..16].copy_from_slice(&(reserved as u16).to_le_bytes());
+    bpb[16] = 1;
+    bpb[32..36].copy_from_slice(&((total_secs - part_lba) as u32).to_le_bytes());
+    bpb[36..40].copy_from_slice(&(fat_secs as u32).to_le_bytes());
+    bpb[44..48].copy_from_slice(&2u32.to_le_bytes());
+    bpb[82..90].copy_from_slice(b"FAT32   ");
+    bpb[510] = 0x55;
+    bpb[511] = 0xAA;
+
+    let fat_off = (part_lba + reserved) * 512;
+    let cluster_off = |c: usize| (data_lba + (c - 2) * spc) * 512;
+    let set_fat = |d: &mut [u8], c: usize, val: u32| {
+        let o = fat_off + c * 4;
+        d[o..o + 4].copy_from_slice(&val.to_le_bytes());
+    };
+    set_fat(&mut img, 0, 0x0FFF_FFF8);
+    set_fat(&mut img, 1, 0x0FFF_FFFF);
+    set_fat(&mut img, 2, 0x0FFF_FFFF);
+    set_fat(&mut img, 3, 0x0FFF_FFFF);
+
+    let c2 = cluster_off(2);
+    img[c2..c2 + 11].copy_from_slice(b"EFI        ");
+    img[c2 + 11] = 0x10;
+    img[c2 + 26..c2 + 28].copy_from_slice(&3u16.to_le_bytes());
+
+    let c3 = cluster_off(3);
+    img[c3..c3 + 11].copy_from_slice(b"KERNEL  ELF");
+    img[c3 + 11] = 0x20;
+    img[c3 + 26..c3 + 28].copy_from_slice(&4u16.to_le_bytes());
+    img[c3 + 28..c3 + 32].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+
+    for i in 0..file_clusters {
+        let c = 4 + i;
+        let dst = cluster_off(c);
+        let src = i * csize;
+        let take = (payload.len() - src).min(csize);
+        img[dst..dst + take].copy_from_slice(&payload[src..src + take]);
+        set_fat(&mut img, c, if i + 1 < file_clusters { (c + 1) as u32 } else { 0x0FFF_FFFF });
+    }
+    img
+}
+
+#[test]
+fn fat32_mounts_and_streams_multiblock_across_spc_1_8_32_64_128() {
+    // 132 KiB payload spans multiple clusters even at spc=128 (64 KiB clusters)
+    let payload: Vec<u8> = (0usize..(132 * 1024 + 317))
+        .map(|i| ((i.wrapping_mul(31)) ^ (i >> 7) ^ 0x5A) as u8)
+        .collect();
+
+    for spc in [1usize, 8, 32, 64, 128] {
+        let disk = build_mbr_fat32_spc(spc, &payload);
+        let mut src = CountingBlockSource::new(&disk);
+        let part = find_esp_partition(&mut src).expect("find MBR FAT32");
+        assert_eq!(part.first_lba, 2048);
+
+        let mut vol = Fat32Volume::mount(src, part.first_lba).expect("mount FAT32");
+        assert_eq!(vol.cluster_size(), spc * 512);
+        let got = vol.read_file("/EFI/KERNEL.ELF").expect("read file");
+        assert_eq!(got, payload, "payload mismatch for spc={spc}");
+
+        let stats = vol.into_inner();
+        assert_eq!(stats.max_chunk_sectors, spc as u16);
+        if spc > 1 {
+            assert!(stats.multi_reads >= 4, "expected multi-block reads for spc={spc}");
+        }
+        // 1-sector FAT cache prevents re-reading the same FAT sector on sequential cluster walks
+        if spc == 1 {
+            assert!(stats.single_reads < 300, "FAT cache should avoid per-cluster FAT sector reads");
+        }
+    }
 }

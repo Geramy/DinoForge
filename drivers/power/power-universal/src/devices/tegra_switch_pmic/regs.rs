@@ -35,6 +35,59 @@ pub const MAX77620_REG_SD1: u8 = 0x17;
 pub const MAX77620_REG_ONOFFCNFG1: u8 = 0x41;
 pub const MAX77620_REG_ONOFFCNFG2: u8 = 0x42;
 
+/// Maxim MAX77621 dedicated CPU Buck Regulator (`VDD_CPU`) 7-bit I2C address & registers.
+pub const MAX77621_I2C_ADDR: u8 = 0x1B;
+pub const MAX77621_REG_VOUT: u8 = 0x00;
+pub const MAX77621_VOUT_EN: u8 = 1 << 7;
+
+/// Tegra210 Clock & Reset (`CAR`) and External Memory Controller (`EMC`) physical MMIO bases.
+pub const TEGRA_CAR_MMIO_BASE: u64 = 0x6000_6000;
+pub const TEGRA_EMC_MMIO_BASE: u64 = 0x7001_B000;
+
+/// Tegra210 CAR register offsets for CPU (`PLL_X`), GPU (`PLL_G`), and DRAM (`PLL_M`/`PLL_MB`).
+pub const CAR_CCLK_BURST_POLICY: u64 = 0x0020;
+pub const CAR_SUPER_CCLK_DIVIDER: u64 = 0x0024;
+pub const CAR_PLLM_BASE: u64 = 0x0090;
+pub const CAR_PLLX_BASE: u64 = 0x00E0;
+pub const CAR_PLLX_MISC: u64 = 0x00E4;
+pub const CAR_PLLG_BASE: u64 = 0x00E8;
+pub const CAR_CLK_SOURCE_EMC: u64 = 0x019C;
+pub const CAR_PLLMB_BASE: u64 = 0x05E8;
+pub const CAR_CLK_SOURCE_GPU: u64 = 0x0610;
+pub const CAR_CLK_SOURCE_EMC_DLL: u64 = 0x0664;
+
+pub const CAR_PLL_ENABLE: u32 = 1 << 30;
+pub const CAR_PLL_LOCK: u32 = 1 << 27;
+/// `CAR_CCLK_BURST_POLICY` safe bypass (`PLLP_OUT0 = 0x4`) while relocking `PLL_X`.
+pub const CAR_CCLK_POLICY_PLLP: u32 = 0x2000_4444;
+/// `CAR_CCLK_BURST_POLICY` active CPU PLL (`PLLX_OUT0 = 0x8`, RUN state `2 << 28`).
+pub const CAR_CCLK_POLICY_PLLX: u32 = 0x2000_8888;
+
+/// Tegra210 EMC shadow timing & atomic update registers.
+pub const EMC_STATUS: u64 = 0x0004;
+pub const EMC_STATUS_TIMING_UPDATE_STALLED: u32 = 1 << 23;
+pub const EMC_TIMING_CONTROL: u64 = 0x0028;
+pub const EMC_TIMING_UPDATE: u32 = 1 << 0;
+pub const EMC_RC: u64 = 0x002C;
+pub const EMC_RFC: u64 = 0x0030;
+pub const EMC_RAS: u64 = 0x0034;
+pub const EMC_RP: u64 = 0x0038;
+pub const EMC_R2W: u64 = 0x003C;
+pub const EMC_W2R: u64 = 0x0040;
+pub const EMC_R2P: u64 = 0x0044;
+pub const EMC_W2P: u64 = 0x0048;
+pub const EMC_RD_RCD: u64 = 0x004C;
+pub const EMC_WR_RCD: u64 = 0x0050;
+pub const EMC_RRD: u64 = 0x0054;
+pub const EMC_REXT: u64 = 0x0058;
+pub const EMC_WDV: u64 = 0x005C;
+pub const EMC_QUSE: u64 = 0x0060;
+pub const EMC_REFRESH: u64 = 0x0070;
+pub const EMC_BURST_REFRESH_NUM: u64 = 0x0074;
+pub const EMC_MRS_WAIT_CNT: u64 = 0x00C8;
+
+pub const SWITCH_DVFS_LOG_CAP: usize = 32;
+
 /// Tegra210 PWM Fan & Backlight CSR register offsets and enable bit.
 pub const TEGRA_PWM_FAN_CSR: u64 = 0x0000;
 pub const TEGRA_PWM_BACKLIGHT_CSR: u64 = 0x0010;
@@ -240,5 +293,51 @@ pub const fn tegra_pwm_encode_csr(duty_pct: u8, enable: bool) -> u32 {
     let pulse_width = (((clamped as u32) * 256) / 100) & 0x1FF;
     let en = if enable && clamped > 0 { PWM_ENABLE } else { 0 };
     en | (pulse_width << 16) | 0x0001
+}
+
+/// Ordered Switch 1 DVFS event trace for verifying voltage-before-frequency / frequency-before-voltage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchDvfsStep {
+    None,
+    Voltage { addr: u8, reg: u8, mv: u16 },
+    CpuPll { freq_khz: u32, pllx_base: u32 },
+    GpuPll { freq_khz: u32, pllg_base: u32 },
+    EmcSwitch { freq_khz: u32, clk_src_emc: u32, use_pllmb: bool },
+}
+
+/// Encodes Maxim MAX77621 `REG_VOUT (0x00)`: `606.25 mV + code * 6.25 mV` with `VOUT_EN` bit 7.
+#[inline]
+pub const fn max77621_encode_vout_mv(mv: u16) -> u8 {
+    let clamped = if mv < 606 {
+        606
+    } else if mv > 1400 {
+        1400
+    } else {
+        mv
+    };
+    let steps = ((((clamped - 606) as u32) * 4 + 12) / 25) as u8;
+    let code = if steps > 0x7F { 0x7F } else { steps };
+    MAX77621_VOUT_EN | code
+}
+
+/// Encodes Maxim MAX77620 SD0/SD1 step-down rail (`600 mV + code * 12.5 mV`, range `600..=1400 mV`).
+#[inline]
+pub const fn max77620_encode_sd_mv(mv: u16) -> u8 {
+    let clamped = if mv < 600 {
+        600
+    } else if mv > 1400 {
+        1400
+    } else {
+        mv
+    };
+    let steps = ((((clamped - 600) as u32) * 2 + 12) / 25) as u8;
+    if steps > 0x40 { 0x40 } else { steps }
+}
+
+/// Encodes a Tegra210 CAR PLL `_BASE` control word (`ENABLE | DIVP[24:20] | DIVN[15:8] | DIVM[7:0]`).
+#[inline]
+pub const fn tegra_encode_pll_base(divm: u32, divn: u32, divp: u32, enable: bool) -> u32 {
+    let en = if enable { CAR_PLL_ENABLE } else { 0 };
+    en | ((divp & 0x1F) << 20) | ((divn & 0xFF) << 8) | (divm & 0xFF)
 }
 

@@ -1,4 +1,5 @@
 use crate::DriverMeta;
+use crate::power_crtp::{ClockDomain, record_driver_activity};
 use core::marker::PhantomData;
 use kernel_hal::{DmaCoherency, HalError, PhysAddr};
 
@@ -117,6 +118,11 @@ impl<H: AccelHw, D: DmaCoherency> AccelEngine<H, D> {
         if queue_id >= info.max_queues || cmd_len == 0 {
             return Err(HalError::InvalidAlignment);
         }
+        let domain = match info.kind {
+            AccelKind::Npu => ClockDomain::Npu,
+            _ => ClockDomain::Gpu,
+        };
+        record_driver_activity(domain, cmd_len, 1);
         let fence = self.next_fence;
         self.next_fence += 1;
         self.hw.hw_submit_packet(queue_id, cmd_iova, cmd_len, fence)?;

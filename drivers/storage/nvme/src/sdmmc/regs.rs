@@ -27,7 +27,17 @@ pub const SDHCI_SW_RESET: u64 = 0x2F;
 pub const SDHCI_INT_STATUS: u64 = 0x30;
 pub const SDHCI_INT_ENABLE: u64 = 0x34;
 pub const SDHCI_INT_SIG_ENABLE: u64 = 0x38;
+pub const SDHCI_HOST_CTRL2: u64 = 0x3E;
 pub const SDHCI_CAPABILITIES: u64 = 0x40;
+
+/// Tegra210 vendor SDMMC MMIO register offsets (`0x100..0x1FC`).
+pub const TEGRA_SDMMC_VENDOR_CLOCK_CNTRL: u64 = 0x100;
+pub const TEGRA_SDMMC_VENDOR_DLLCAL_CFG: u64 = 0x1B0;
+pub const TEGRA_SDMMC_VENDOR_TUNING_CTRL0: u64 = 0x1C0;
+pub const TEGRA_SDMMC_VENDOR_TUNING_CTRL1: u64 = 0x1C4;
+
+/// Tegra210 vendor tuning control bitmasks.
+pub const TEGRA_SDMMC_TUNING_TAP_HW_UPDATED: u32 = 1 << 17;
 
 /// SDHCI Transfer Mode register (`0x0C`) bitmasks.
 pub const SDHCI_TRNS_DMA: u16 = 1 << 0;
@@ -61,6 +71,17 @@ pub const SDHCI_CLK_INT_EN: u16 = 1 << 0;
 pub const SDHCI_CLK_INT_STABLE: u16 = 1 << 1;
 pub const SDHCI_CLK_CARD_EN: u16 = 1 << 2;
 
+/// SDHCI Host Control 2 (`0x3E`) UHS-I & tuning bitmasks.
+pub const SDHCI_CTRL2_UHS_MASK: u16 = 0x0007;
+pub const SDHCI_CTRL2_UHS_SDR12: u16 = 0x0000;
+pub const SDHCI_CTRL2_UHS_SDR25: u16 = 0x0001;
+pub const SDHCI_CTRL2_UHS_SDR50: u16 = 0x0002;
+pub const SDHCI_CTRL2_UHS_SDR104: u16 = 0x0003;
+pub const SDHCI_CTRL2_UHS_DDR50: u16 = 0x0004;
+pub const SDHCI_CTRL2_VDD_180: u16 = 1 << 3;
+pub const SDHCI_CTRL2_EXEC_TUNING: u16 = 1 << 6;
+pub const SDHCI_CTRL2_TUNED_CLK: u16 = 1 << 7;
+
 /// SDHCI Present State (`0x24`) & Interrupt Status (`0x30`) bitmasks.
 pub const SDHCI_PRESENT_CMD_INHIBIT: u32 = 1 << 0;
 pub const SDHCI_PRESENT_DAT_INHIBIT: u32 = 1 << 1;
@@ -79,12 +100,15 @@ pub const CMD0_GO_IDLE_STATE: u8 = 0;
 pub const CMD2_ALL_SEND_CID: u8 = 2;
 pub const CMD3_SEND_RELATIVE_ADDR: u8 = 3;
 pub const CMD6_SET_BUS_WIDTH: u8 = 6;
+pub const CMD6_SWITCH_FUNC: u8 = 6;
 pub const CMD7_SELECT_CARD: u8 = 7;
 pub const CMD8_SEND_IF_COND: u8 = 8;
+pub const CMD11_VOLTAGE_SWITCH: u8 = 11;
 pub const CMD12_STOP_TRANSMISSION: u8 = 12;
 pub const CMD16_SET_BLOCKLEN: u8 = 16;
 pub const CMD17_READ_SINGLE: u8 = 17;
 pub const CMD18_READ_MULTI: u8 = 18;
+pub const CMD19_SEND_TUNING_BLOCK: u8 = 19;
 pub const CMD24_WRITE_SINGLE: u8 = 24;
 pub const CMD25_WRITE_MULTI: u8 = 25;
 pub const CMD41_SD_SEND_OP_COND: u8 = 41;

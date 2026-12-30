@@ -1,9 +1,9 @@
 //! `runtime_abi::BootInfo` and `BootVerifyHandoff` builders and kernel jump helpers.
 
 use runtime_abi::{
-    AbiSlice, BOOT_INFO_ABI_VERSION, BOOT_INFO_FLAG_BOOT_LOG, BOOT_INFO_MAGIC,
-    BOOT_LOG_HANDOFF_PAGES, BOOT_LOG_HANDOFF_VADDR, BootInfo, EarlyUartKind, FingerprintMode,
-    FirmwareTableKind, FramebufferInfo, MemoryRegion,
+    AbiSlice, BOOT_INFO_ABI_VERSION, BOOT_INFO_MAGIC, BOOT_LOG_HANDOFF_PAGES,
+    BOOT_LOG_HANDOFF_VADDR, BootInfo, DRAM_OPP_HANDOFF_PAGES, DRAM_OPP_HANDOFF_VADDR,
+    EarlyUartKind, FingerprintMode, FirmwareTableKind, FramebufferInfo, MemoryRegion,
 };
 
 use crate::board::{BoardMemoryRegion, KernelJumpArgs, PhysSlice, PlatformBootBoard};
@@ -29,6 +29,7 @@ pub struct BootInfoParams<'a> {
     pub binpack: Option<PhysSlice>,
     pub early_uart: (u64, EarlyUartKind),
     pub has_boot_log_handoff: bool,
+    pub has_dram_opp_handoff: bool,
 }
 
 /// Maps the board's 64 KiB (`BOOT_LOG_HANDOFF_PAGES`) `DFBLOG01` early boot-log ring read-only
@@ -44,6 +45,23 @@ pub fn stage_boot_log_handoff<B: PlatformBootBoard>(
     for i in 0..BOOT_LOG_HANDOFF_PAGES {
         let off = (i as u64) * page_size;
         pt.map_4k(BOOT_LOG_HANDOFF_VADDR + off, phys_base + off, PTE_NO_EXECUTE)?;
+    }
+    Ok(true)
+}
+
+/// Maps the board's 64 KiB (`DRAM_OPP_HANDOFF_PAGES`) `DFEMC001` DRAM OPP table read-only
+/// (`R--`, NX) at [`DRAM_OPP_HANDOFF_VADDR`] when supplied by the board.
+pub fn stage_dram_opp_handoff<B: PlatformBootBoard>(
+    board: &B,
+    pt: &mut PageTableBuilder,
+) -> Result<bool, &'static str> {
+    let Some(phys_base) = board.dram_opp_handoff_phys() else {
+        return Ok(false);
+    };
+    let page_size = board.page_size();
+    for i in 0..DRAM_OPP_HANDOFF_PAGES {
+        let off = (i as u64) * page_size;
+        pt.map_4k(DRAM_OPP_HANDOFF_VADDR + off, phys_base + off, PTE_NO_EXECUTE)?;
     }
     Ok(true)
 }
@@ -102,7 +120,7 @@ pub fn build_and_write_boot_info<B: PlatformBootBoard>(
         None => (0, 0),
     };
 
-    let boot_info = BootInfo {
+    let mut boot_info = BootInfo {
         magic: BOOT_INFO_MAGIC,
         abi_version: BOOT_INFO_ABI_VERSION,
         struct_size: core::mem::size_of::<BootInfo>() as u32,
@@ -136,12 +154,14 @@ pub fn build_and_write_boot_info<B: PlatformBootBoard>(
         binpack_size,
         early_uart_base: params.early_uart.0,
         early_uart_kind: params.early_uart.1,
-        _pad3: if params.has_boot_log_handoff {
-            BOOT_INFO_FLAG_BOOT_LOG
-        } else {
-            0
-        },
+        _pad3: 0,
     };
+    if params.has_boot_log_handoff {
+        boot_info.set_boot_log_handoff();
+    }
+    if params.has_dram_opp_handoff {
+        boot_info.set_dram_opp_handoff();
+    }
     boot_info.validate()?;
 
     unsafe {

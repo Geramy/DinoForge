@@ -4,11 +4,15 @@
 //! Pure `#![no_std]`, zero `alloc`, zero `dyn`, zero `#[cfg(target_arch)]`.
 
 mod block;
+mod dvfs;
 mod init;
 mod io;
 mod regs;
+mod tuning;
 pub use block::*;
+pub use dvfs::*;
 pub use regs::*;
+pub use tuning::*;
 
 use crate::rootfs_backing::{RootfsBacking, RootfsBackingKind, resolve_rootfs_backing};
 use kernel_driver_kit::block_crtp::BlockEngine;
@@ -29,6 +33,8 @@ pub struct TegraSdmmcCore<B: SdhciBus> {
     pub(super) sdhc: bool,
     pub(super) rca: u16,
     pub(super) init_diag: u64,
+    pub(super) tuning: SdmmcTuningState,
+    pub(super) clock: SdmmcClockState,
     pub(super) backing: RootfsBacking,
     last_cmd_opcode: u8,
     last_cmd_reg: u16,
@@ -73,6 +79,8 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             sdhc: true,
             rca: 0,
             init_diag: 0,
+            tuning: SdmmcTuningState::default_speed(),
+            clock: SdmmcClockState::default_speed(),
             backing: RootfsBacking::unprobed(total_blocks),
             last_cmd_opcode: 0,
             last_cmd_reg: 0,
@@ -90,6 +98,9 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
     pub fn is_mmio_attached(&self) -> bool { self.bus.is_attached() }
     pub const fn is_initialized(&self) -> bool { self.initialized }
     pub const fn is_live_card(&self) -> bool { self.live_card }
+    pub const fn speed_mode(&self) -> SdmmcSpeedMode { self.tuning.mode }
+    pub const fn tuned_tap(&self) -> u8 { self.tuning.tuned_tap }
+    pub const fn tuning_state(&self) -> SdmmcTuningState { self.tuning }
     pub const fn backing_kind(&self) -> RootfsBackingKind { self.backing.kind() }
     pub const fn backing(&self) -> &RootfsBacking { &self.backing }
     pub fn bus(&self) -> &B { &self.bus }
@@ -165,6 +176,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
     /// Multi-block logical read using `CMD17` (1 block) or `CMD18` + `CMD12` (`count > 1`),
     /// translated through the resolved [`RootfsBacking`].
     pub fn read_blocks(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), HalError> {
+        self.ensure_clock_ungated();
         self.ensure_probed();
         let ssz = SDMMC_SECTOR_SIZE as usize;
         let total = ssz
@@ -209,6 +221,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
     /// translated through the resolved [`RootfsBacking`]. Never touches physical media in
     /// `DetachedRam` protective fallback mode.
     pub fn write_blocks(&mut self, lba: u64, count: u16, buf: &[u8]) -> Result<(), HalError> {
+        self.ensure_clock_ungated();
         self.ensure_probed();
         let ssz = SDMMC_SECTOR_SIZE as usize;
         let total = ssz

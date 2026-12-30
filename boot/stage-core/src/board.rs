@@ -243,6 +243,12 @@ pub trait PlatformBootBoard: Sized {
         None
     }
 
+    /// Optional physical base address of a 64 KiB (`DRAM_OPP_HANDOFF_PAGES`) CRC32-sealed
+    /// `DFEMC001` `DramOppTable` to map read-only (`R--`, NX) at `DRAM_OPP_HANDOFF_VADDR`.
+    fn dram_opp_handoff_phys(&self) -> Option<u64> {
+        None
+    }
+
     /// Optional hook to stage additional read-only handoff pages (such as `SYSCONFIG.BIN`)
     /// before HHDM and final `ExitBootServices`.
     fn stage_platform_handoffs(

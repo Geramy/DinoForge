@@ -77,6 +77,22 @@ pub(crate) fn try_zc_write_plan<A: Arch, PT: PageTable, FA: FrameAllocator>(
         plan.write_epoch,
     )?;
     let mut crc_stream = DinoCrc32cStream::new();
+    struct StoragePendingGuard;
+    impl Drop for StoragePendingGuard {
+        fn drop(&mut self) {
+            kernel_driver_kit::power_crtp::record_pending_queue_hint(
+                kernel_driver_kit::power_crtp::ClockDomain::Storage,
+                0,
+                0,
+            );
+        }
+    }
+    kernel_driver_kit::power_crtp::record_pending_queue_hint(
+        kernel_driver_kit::power_crtp::ClockDomain::Storage,
+        blocks.min(u32::MAX as usize) as u32,
+        len.min(u32::MAX as usize) as u32,
+    );
+    let _pending_guard = StoragePendingGuard;
 
     for b in 0..blocks {
         let Some(lba) = plan.logical_to_physical_lba(b as u64) else {

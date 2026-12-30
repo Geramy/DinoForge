@@ -75,4 +75,12 @@ impl BootInfo {
     pub fn set_boot_log_handoff(&mut self) {
         self._pad3 |= crate::boot_log::BOOT_INFO_FLAG_BOOT_LOG;
     }
+
+    pub const fn has_dram_opp_handoff(&self) -> bool {
+        (self._pad3 & crate::dram_opp::BOOT_INFO_FLAG_DRAM_OPP) != 0
+    }
+
+    pub fn set_dram_opp_handoff(&mut self) {
+        self._pad3 |= crate::dram_opp::BOOT_INFO_FLAG_DRAM_OPP;
+    }
 }

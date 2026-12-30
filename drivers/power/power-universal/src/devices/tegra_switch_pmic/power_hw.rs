@@ -1,9 +1,10 @@
 use super::*;
 use kernel_driver_kit::power_crtp::{
-    BACKLIGHT_MAX, BatteryTelemetry, PowerChipDescriptor, PowerEngine, PowerHw,
+    BACKLIGHT_MAX, BatteryTelemetry, ClockDomain, PowerChipDescriptor, PowerEngine, PowerHw,
     PowerTransport, SystemPowerMode, ThermalZone,
 };
 use kernel_hal::HalError;
+use runtime_abi::DramOppTable;
 
 
 impl PowerHw for TegraSwitchPmicHw {
@@ -131,6 +132,18 @@ impl PowerHw for TegraSwitchPmicHw {
         let rpm = ((clamped as u32) * SWITCH_FAN_MAX_RPM) / 100;
         self.zones[0].fan_rpm = rpm;
         Ok(rpm)
+    }
+
+    fn hw_set_domain_freq_khz(
+        &mut self,
+        domain: ClockDomain,
+        target_khz: u32,
+    ) -> Result<u32, HalError> {
+        self.set_domain_freq_inner(domain, target_khz)
+    }
+
+    fn hw_load_dram_opp_table(&mut self, table: &DramOppTable) {
+        self.load_dram_opp_table_inner(table);
     }
 }
 

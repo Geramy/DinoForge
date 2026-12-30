@@ -142,6 +142,7 @@ struct MockBoard {
     extra_handoff_called: bool,
     last_jump: Option<KernelJumpArgs>,
     hw_fp: [u8; 32],
+    dram_opp_phys: Option<u64>,
 }
 
 impl MockBoard {
@@ -156,6 +157,7 @@ impl MockBoard {
             extra_handoff_called: false,
             last_jump: None,
             hw_fp: derive_hw_fingerprint("aarch64", b"mock-midr-el1"),
+            dram_opp_phys: None,
         }
     }
 
@@ -281,6 +283,10 @@ impl PlatformBootBoard for MockBoard {
         1024
     }
 
+    fn dram_opp_handoff_phys(&self) -> Option<u64> {
+        self.dram_opp_phys
+    }
+
     fn stage_platform_handoffs(
         &mut self,
         _pt: &mut PageTableBuilder,
@@ -315,6 +321,8 @@ fn boot_stage_core_executes_full_unlocked_dev_pipeline() {
     board
         .files
         .insert(BootFileId::Binpack.posix_path(), b"BINFS_PAYLOAD".to_vec());
+    let dram_phys = board.alloc_host_aligned(runtime_abi::DRAM_OPP_HANDOFF_PAGES);
+    board.dram_opp_phys = Some(dram_phys);
 
     let mut core = BootStageCore::new(board);
     assert_eq!(core.config().profile_id, "mock-aarch64-board");
@@ -342,6 +350,7 @@ fn boot_stage_core_executes_full_unlocked_dev_pipeline() {
     assert_eq!(summary.boot_info.binpack_size, 13);
     assert_eq!(summary.boot_info.early_uart_kind, EarlyUartKind::Pl011Mmio);
     assert_eq!(summary.boot_info._pad0, [0, 0, 0]);
+    assert!(summary.boot_info.has_dram_opp_handoff());
     assert_ne!(BOOT_VERIFY_HANDOFF_VADDR, 0);
     let _ = size_of::<BootVerifyHandoff>();
     let _ = BOOT_VERIFY_HANDOFF_MAGIC;

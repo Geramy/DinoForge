@@ -38,6 +38,24 @@ const FDT_TABLE_GUID: Guid = Guid::from_fields(
     &[0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0],
 );
 
+const SMBIOS3_TABLE_GUID: Guid = Guid::from_fields(
+    0xf2fd_1544,
+    0x9794,
+    0x4a2c,
+    0x99,
+    0x2e,
+    &[0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94],
+);
+
+const SMBIOS_TABLE_GUID: Guid = Guid::from_fields(
+    0xeb9d_2d31,
+    0x2d88,
+    0x11d3,
+    0x9a,
+    0x16,
+    &[0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d],
+);
+
 pub(crate) fn query_gop(bs: &efi::BootServices, hhdm_offset: u64) -> Option<FramebufferInfo> {
     let mut gop_ptr: *mut c_void = core::ptr::null_mut();
     let mut gop_guid = GOP_GUID;
@@ -93,6 +111,70 @@ pub(crate) fn find_firmware_table(st: &efi::SystemTable) -> (FirmwareTableKind, 
         }
     }
     (FirmwareTableKind::None, 0)
+}
+
+pub(crate) fn probe_cpu_vendor_bytes() -> [u8; 12] {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (ebx0, ecx0, edx0): (u32, u32, u32);
+        unsafe {
+            asm!(
+                "push rbx",
+                "cpuid",
+                "mov {b:e}, ebx",
+                "pop rbx",
+                inout("eax") 0u32 => _,
+                b = out(reg) ebx0,
+                out("ecx") ecx0,
+                out("edx") edx0,
+                options(nomem, preserves_flags)
+            );
+        }
+        let mut out = [0u8; 12];
+        out[0..4].copy_from_slice(&ebx0.to_le_bytes());
+        out[4..8].copy_from_slice(&edx0.to_le_bytes());
+        out[8..12].copy_from_slice(&ecx0.to_le_bytes());
+        out
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        [0u8; 12]
+    }
+}
+
+pub(crate) fn find_smbios_max_memory_mts(st: &efi::SystemTable) -> Option<u32> {
+    let entries = unsafe {
+        core::slice::from_raw_parts(st.configuration_table, st.number_of_table_entries)
+    };
+    for e in entries {
+        if e.vendor_guid == SMBIOS3_TABLE_GUID && !e.vendor_table.is_null() {
+            let hdr = unsafe { core::slice::from_raw_parts(e.vendor_table as *const u8, 24) };
+            if &hdr[0..5] == b"_SM3_" {
+                let max_len = u32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) as usize;
+                let addr = u64::from_le_bytes([
+                    hdr[16], hdr[17], hdr[18], hdr[19], hdr[20], hdr[21], hdr[22], hdr[23],
+                ]);
+                if addr != 0 && (4..=0x10_0000).contains(&max_len) {
+                    let s = unsafe { core::slice::from_raw_parts(addr as *const u8, max_len) };
+                    return dinoforge_boot::dram_opp::parse_smbios_max_memory_mts(s);
+                }
+            }
+        }
+    }
+    for e in entries {
+        if e.vendor_guid == SMBIOS_TABLE_GUID && !e.vendor_table.is_null() {
+            let hdr = unsafe { core::slice::from_raw_parts(e.vendor_table as *const u8, 31) };
+            if &hdr[0..4] == b"_SM_" {
+                let len = u16::from_le_bytes([hdr[22], hdr[23]]) as usize;
+                let addr = u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]) as u64;
+                if addr != 0 && (4..=0x10_0000).contains(&len) {
+                    let s = unsafe { core::slice::from_raw_parts(addr as *const u8, len) };
+                    return dinoforge_boot::dram_opp::parse_smbios_max_memory_mts(s);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn compute_hw_fingerprint() -> [u8; 32] {

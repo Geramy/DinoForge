@@ -358,6 +358,9 @@ fn dispatch_sched_interrupt<A: Arch>(is_timer_tick: bool) {
         }
     };
     drop(sched_opt);
+    if is_timer_tick && !SYSCALL_STATE.is_locked() {
+        crate::power::tick_dvfs_registered(now_ns);
+    }
     if wake_other_cpus { A::send_resched_ipi(); }
     if let Some(delta) = subtick_delta_ns { A::arm_subtick_timer_ns(delta); }
     if let Some(plan) = plan_opt { execute_switch_plan::<A>(cpu_id, plan, 0); }

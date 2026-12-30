@@ -23,6 +23,26 @@ pub(super) fn zc_owns_live_queues() -> bool {
         .is_some_and(|g| g.as_ref().is_some_and(|rt| rt.channel.has_live_virtqueues()))
 }
 
+pub(super) fn publish_net_pending_queue_hint(sockets: &kernel_net::sockets::SocketTable) {
+    let mut pending_ops = 0u32;
+    let mut pending_bytes = 0u32;
+    for idx in 0..sockets.slot_count() {
+        if let Some(slot) = sockets.get(idx) {
+            let queued = slot.tx_available().saturating_add(slot.rx_available());
+            if queued > 0 {
+                pending_ops = pending_ops.saturating_add(1);
+                pending_bytes =
+                    pending_bytes.saturating_add(queued.min(u32::MAX as usize) as u32);
+            }
+        }
+    }
+    kernel_driver_kit::power_crtp::record_pending_queue_hint(
+        kernel_driver_kit::power_crtp::ClockDomain::Bus,
+        pending_ops,
+        pending_bytes,
+    );
+}
+
 pub(super) fn drive_active_nic<P: PlatformDevices>(
     st: &mut ActiveSyscallState,
     zc_owns_queues: bool,
@@ -40,6 +60,7 @@ pub(super) fn drive_active_nic<P: PlatformDevices>(
         ref mut e1000e_nic,
         ..
     } = *st;
+    publish_net_pending_queue_hint(sockets);
     if devs_has_net {
         let devs = unsafe { &mut *(dev_ptr as *mut P) };
         let mut adapter = PlatformNicAdapter {
@@ -55,6 +76,7 @@ pub(super) fn drive_active_nic<P: PlatformDevices>(
             let _ = sockets.drive_nic(nic, local_ip, arp_table, now_ns);
         }
     }
+    publish_net_pending_queue_hint(sockets);
 }
 
 /// Registers the monomorphized platform NIC pump helper for non-generic callers (`epoll_wait`, `irq`).

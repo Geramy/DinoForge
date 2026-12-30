@@ -7,6 +7,8 @@ use kernel_driver_kit::power_crtp::{
 pub const PMIC_GLINK_OWNER_BATTMGR: u32 = 32778;
 pub const PMIC_GLINK_OWNER_UCSI: u32 = 32779;
 pub const PMIC_GLINK_OWNER_ALTMODE: u32 = 32780;
+/// Qualcomm RPMh BCM / EPSS / Adreno GMU DVFS transport owner ID.
+pub const PMIC_GLINK_OWNER_RPMH_DVFS: u32 = 32781;
 
 /// Qualcomm PMIC GLink message types.
 pub const PMIC_GLINK_MSG_TYPE_REQ_RESP: u32 = 1;
@@ -18,6 +20,11 @@ pub const BATTMGR_OP_BAT_INFO: u32 = 0x0002;
 pub const BATTMGR_OP_THERM_READ: u32 = 0x0010;
 pub const BATTMGR_OP_CHG_CTRL_LIMIT: u32 = 0x0048;
 pub const BATTMGR_OP_WIRELESS_CHG: u32 = 0x0049;
+
+/// Qualcomm multi-domain DVFS opcodes (EPSS CPU, RPMh BCM DDR, Adreno GMU GPU).
+pub const QCOM_DVFS_OP_EPSS_CPU: u32 = 0x0060;
+pub const QCOM_DVFS_OP_RPMH_BCM_DDR: u32 = 0x0061;
+pub const QCOM_DVFS_OP_ADRENO_GMU: u32 = 0x0062;
 
 /// PMIC GLink MMIO staging aperture offsets.
 pub const PMIC_GLINK_HDR_OWNER_OFF: u64 = 0x00;

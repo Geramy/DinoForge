@@ -37,11 +37,17 @@ fn i2c_load_cfg_wait(base: u32) {
     }
 }
 
-/// Initializes a Tegra210 I2C master controller (QEMU-safe, bounded polling).
+/// Initializes a Tegra210 I2C master controller (matching Hekate `i2c_init`, QEMU-safe).
 pub fn i2c_init(base: u32) {
-    mmio_write32(base + I2C_CLK_DIVISOR, 0x0019_0001);
-    mmio_write32(base + I2C_BUS_CLEAR_CONFIG, 0x0000_0000);
+    mmio_write32(base + I2C_CLK_DIVISOR, (5 << 16) | 1);
+    mmio_write32(base + I2C_BUS_CLEAR_CONFIG, (9 << 16) | 3);
     i2c_load_cfg_wait(base);
+    for _ in 0..10u32 {
+        if (mmio_read32(base + I2C_INT_STATUS) & (1 << 11)) != 0 {
+            break;
+        }
+        usleep(25);
+    }
     let _ = mmio_read32(base + I2C_BUS_CLEAR_STATUS);
     let int_st = mmio_read32(base + I2C_INT_STATUS);
     mmio_write32(base + I2C_INT_STATUS, int_st);

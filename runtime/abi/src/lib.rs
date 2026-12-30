@@ -2,6 +2,7 @@
 
 pub mod boot_info;
 pub mod boot_log;
+pub mod dram_opp;
 pub mod elf_sig;
 pub mod sched;
 pub mod syscall;
@@ -14,6 +15,14 @@ pub use boot_log::{
     BOOT_LOG_HANDOFF_PAGES, BOOT_LOG_HANDOFF_VADDR, BOOT_LOG_HEADER_BYTES, BOOT_LOG_MAGIC,
     BOOT_LOG_VERSION, BootLogPageHeader, SWITCH1_BOOT_LOG_PHYS_BASE, append_raw_boot_log_ring,
     init_raw_boot_log_ring, read_raw_boot_log_ring,
+};
+pub use dram_opp::{
+    BOOT_INFO_FLAG_DRAM_OPP, DRAM_OPP_FLAG_BOOT_ACTIVE, DRAM_OPP_FLAG_DOCKED_ONLY,
+    DRAM_OPP_FLAG_FIRMWARE_OWNED, DRAM_OPP_FLAG_NEEDS_PERIODIC_COMP, DRAM_OPP_FLAG_TRAINED,
+    DRAM_OPP_FLAG_VERIFIED_CANARY, DRAM_OPP_HANDOFF_BYTES, DRAM_OPP_HANDOFF_PAGES,
+    DRAM_OPP_HANDOFF_VADDR, DRAM_OPP_MAGIC, DRAM_OPP_VERSION, DRAM_STEP_KHZ_133MHZ, DramOppEntry,
+    DramOppTable, DramPlatformKind, MAX_DRAM_OPPS, SWITCH1_DRAM_OPP_PHYS_BASE, dram_opp_crc32,
+    read_raw_dram_opp_table, write_raw_dram_opp_table,
 };
 pub use elf_sig::{
     AT_DINO_BOOT_CAP, AT_DINO_BOOT_STATUS, AT_DINO_TRUST_TIER, AT_DINO_VERIFY_POLICY,
