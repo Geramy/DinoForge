@@ -121,9 +121,9 @@ impl StmFts4TouchHw {
         }
 
         self.i2c.init_tegra210()?;
-        self.usleep(1_000);
-        self.aux.set_reset_pin(true);
         self.usleep(10_000);
+        self.aux.set_reset_pin(true);
+        self.usleep(15_000);
         let _ = self.wait_controller_ready(20);
 
         for _ in 0..3u8 {

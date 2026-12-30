@@ -136,6 +136,7 @@ static SWITCH1_PMIC_WRITES: &[PmicRegWrite] = &[
     PmicRegWrite { reg: 0x23, value: 0xD0, delay_us: 100 },
     PmicRegWrite { reg: 0x27, value: 0xF2, delay_us: 500 },
     PmicRegWrite { reg: 0x2B, value: 0xD0, delay_us: 100 },
+    PmicRegWrite { reg: 0x2F, value: 0xEA, delay_us: 1000 },
 ];
 
 static SWITCH1_BOOT_PINS: &[PinmuxEntry] = &[
@@ -143,6 +144,11 @@ static SWITCH1_BOOT_PINS: &[PinmuxEntry] = &[
     PinmuxEntry { offset: 0x00C0, value: 0x0040 },
     PinmuxEntry { offset: 0x00DC, value: 0x0040 },
     PinmuxEntry { offset: 0x00E0, value: 0x0040 },
+    PinmuxEntry { offset: 0x00CC, value: 0x0040 },
+    PinmuxEntry { offset: 0x00D0, value: 0x0040 },
+    PinmuxEntry { offset: 0x00D4, value: 0x0001 },
+    PinmuxEntry { offset: 0x00D8, value: 0x0001 },
+    PinmuxEntry { offset: 0x0150, value: 0x0005 },
     PinmuxEntry { offset: 0x00E4, value: 0x0000 },
     PinmuxEntry { offset: 0x00E8, value: 0x0050 },
     PinmuxEntry { offset: 0x00EC, value: 0x0000 },
@@ -159,6 +165,10 @@ static SWITCH1_BOOT_PINS: &[PinmuxEntry] = &[
     PinmuxEntry { offset: 0x01FC, value: 0x0004 },
     PinmuxEntry { offset: 0x0200, value: 0x0004 },
     PinmuxEntry { offset: 0x0204, value: 0x0004 },
+    PinmuxEntry { offset: 0x0220, value: 0x0058 },
+    PinmuxEntry { offset: 0x0230, value: 0x0058 },
+    PinmuxEntry { offset: 0x0234, value: 0x0058 },
+    PinmuxEntry { offset: 0x0238, value: 0x0058 },
 ];
 
 static SWITCH1_BOOT_GPIOS: &[GpioPinEntry] = &[
@@ -168,6 +178,10 @@ static SWITCH1_BOOT_GPIOS: &[GpioPinEntry] = &[
     GpioPinEntry { bank_offset: 0x0500, port_offset: 0x04, bit: 0, output: true, high: false },
     GpioPinEntry { bank_offset: 0x0500, port_offset: 0x04, bit: 1, output: true, high: true },
     GpioPinEntry { bank_offset: 0x0500, port_offset: 0x04, bit: 2, output: true, high: false },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x0C, bit: 1, output: false, high: false },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x0C, bit: 5, output: false, high: false },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x0C, bit: 6, output: false, high: false },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x0C, bit: 7, output: false, high: false },
 ];
 
 /// Default `nintendo-switch-1` (`T210` / `T210B01`) hardware profile configuration.

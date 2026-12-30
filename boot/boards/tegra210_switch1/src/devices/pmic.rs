@@ -92,7 +92,7 @@ impl TegraI2cController {
         if self.mmio.is_none() {
             return Ok(());
         }
-        for _ in 0..400u32 {
+        for _ in 0..25_000u32 {
             if (self.rd(I2C_CONFIG_LOAD) & I2C_CONFIG_LOAD_MSTR) == 0 {
                 return Ok(());
             }

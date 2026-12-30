@@ -190,6 +190,9 @@ pub(super) fn load_and_enter_init_phase<A: Arch, P: PlatformDevices>(
                     if dlen > 0
                         && let Ok(s) = core::str::from_utf8(&diag[..dlen])
                     {
+                        kernel_hal::boot_log::append_diag(b"[bootdiag] input ");
+                        kernel_hal::boot_log::append_diag(s.as_bytes());
+                        kernel_hal::boot_log::append_diag(b"\n");
                         let mut con = PlatformConsole(devices);
                         let _ = writeln!(con, "[input]    {}", s);
                     }

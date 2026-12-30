@@ -53,13 +53,25 @@ pub const TEGRA_I2C_HDR_READ: u32 = 1 << 19;
 
 fn load_cfg_wait(r: MmioRegion) -> Result<(), HalError> {
     r.write32(TEGRA_I2C_CONFIG_LOAD, TEGRA_I2C_CFG_LOAD_VAL);
-    for _ in 0..400u32 {
+    // On 1.02–1.785 GHz Cortex-A57, APB->I2C clock-domain sync can take up to ~20 us.
+    for _ in 0..25_000u32 {
         if (r.read32(TEGRA_I2C_CONFIG_LOAD) & TEGRA_I2C_CFG_LOAD_MSTR) == 0 {
             return Ok(());
         }
         core::hint::spin_loop();
     }
     Err(HalError::Exhausted)
+}
+
+fn flush_fifos(r: MmioRegion) {
+    let flush = TEGRA_I2C_FIFO_RX_FLUSH | TEGRA_I2C_FIFO_TX_FLUSH;
+    r.write32(TEGRA_I2C_FIFO_CONTROL, flush);
+    for _ in 0..2_000u32 {
+        if (r.read32(TEGRA_I2C_FIFO_CONTROL) & flush) == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 fn wait_normal_done(r: MmioRegion) -> Result<(), HalError> {
@@ -83,7 +95,7 @@ pub fn tegra_i2c_init(r: MmioRegion) -> Result<(), HalError> {
     r.write32(TEGRA_I2C_CLK_DIVISOR, (5 << 16) | 1);
     r.write32(TEGRA_I2C_BUS_CLEAR_CONFIG, (9 << 16) | 3);
     load_cfg_wait(r)?;
-    for _ in 0..2_000u32 {
+    for _ in 0..50_000u32 {
         if (r.read32(TEGRA_I2C_INT_STATUS) & TEGRA_I2C_INT_BUS_CLEAR_DONE) != 0 {
             break;
         }
@@ -160,10 +172,11 @@ fn tegra_i2c_send_packet(r: MmioRegion, addr_7bit: u8, tx: &[u8]) -> Result<(), 
     r.write32(TEGRA_I2C_CMD_ADDR0, addr_wr);
     let cnfg = TEGRA_I2C_DEBOUNCE_4T | TEGRA_I2C_NEW_MASTER_FSM | TEGRA_I2C_CMD1_WRITE;
     r.write32(TEGRA_I2C_CNFG, cnfg);
-    r.write32(
-        TEGRA_I2C_FIFO_CONTROL,
-        TEGRA_I2C_FIFO_RX_FLUSH | TEGRA_I2C_FIFO_TX_FLUSH,
-    );
+    flush_fifos(r);
+    let int_st = r.read32(TEGRA_I2C_INT_STATUS);
+    if int_st != 0 {
+        r.write32(TEGRA_I2C_INT_STATUS, int_st);
+    }
     load_cfg_wait(r)?;
     r.write32(TEGRA_I2C_CNFG, cnfg | TEGRA_I2C_PACKET_MODE_GO);
 
@@ -179,8 +192,9 @@ fn tegra_i2c_send_packet(r: MmioRegion, addr_7bit: u8, tx: &[u8]) -> Result<(), 
 
     let want = (tx.len() - 1) as u32;
     let mut done = false;
-    for _ in 0..200_000u32 {
-        if ((r.read32(TEGRA_I2C_PKT_XFER_STATUS) >> 4) & 0xFFF) == want {
+    for _ in 0..400_000u32 {
+        let pxs = r.read32(TEGRA_I2C_PKT_XFER_STATUS);
+        if ((pxs >> 4) & 0xFFF) == want || (pxs & (1 << 24)) != 0 {
             done = true;
             break;
         }
@@ -215,17 +229,21 @@ pub fn tegra_i2c_xfer_packet(
     r.write32(TEGRA_I2C_CMD_ADDR0, addr_wr | 1);
     let cnfg = TEGRA_I2C_DEBOUNCE_4T | TEGRA_I2C_NEW_MASTER_FSM | TEGRA_I2C_CMD1_READ;
     r.write32(TEGRA_I2C_CNFG, cnfg);
-    r.write32(
-        TEGRA_I2C_FIFO_CONTROL,
-        TEGRA_I2C_FIFO_RX_FLUSH | TEGRA_I2C_FIFO_TX_FLUSH,
-    );
+    flush_fifos(r);
+    let int_st = r.read32(TEGRA_I2C_INT_STATUS);
+    if int_st != 0 {
+        r.write32(TEGRA_I2C_INT_STATUS, int_st);
+    }
     load_cfg_wait(r)?;
     r.write32(TEGRA_I2C_CNFG, cnfg | TEGRA_I2C_PACKET_MODE_GO);
 
     // 1. Write phase with repeated-start flag (no STOP between TX and RX)
     r.write32(TEGRA_I2C_TX_FIFO, TEGRA_I2C_PKT_PROT_I2C);
     r.write32(TEGRA_I2C_TX_FIFO, (tx.len() - 1) as u32);
-    r.write32(TEGRA_I2C_TX_FIFO, TEGRA_I2C_HDR_REP_START | addr_wr);
+    r.write32(
+        TEGRA_I2C_TX_FIFO,
+        TEGRA_I2C_HDR_IE_ENABLE | TEGRA_I2C_HDR_REP_START | addr_wr,
+    );
     for chunk in tx.chunks(4) {
         r.write32(TEGRA_I2C_TX_FIFO, pack_le_u32(chunk));
     }
@@ -233,8 +251,9 @@ pub fn tegra_i2c_xfer_packet(
     let mut res = Ok(());
     let want = (tx.len() - 1) as u32;
     let mut tx_done = false;
-    for _ in 0..40_000u32 {
-        if ((r.read32(TEGRA_I2C_PKT_XFER_STATUS) >> 4) & 0xFFF) == want {
+    for _ in 0..400_000u32 {
+        let pxs = r.read32(TEGRA_I2C_PKT_XFER_STATUS);
+        if ((pxs >> 4) & 0xFFF) == want || (pxs & (1 << 24)) != 0 {
             tx_done = true;
             break;
         }
@@ -248,12 +267,15 @@ pub fn tegra_i2c_xfer_packet(
     if res.is_ok() {
         r.write32(TEGRA_I2C_TX_FIFO, TEGRA_I2C_PKT_PROT_I2C);
         r.write32(TEGRA_I2C_TX_FIFO, (rx.len() - 1) as u32);
-        r.write32(TEGRA_I2C_TX_FIFO, TEGRA_I2C_HDR_READ | addr_wr);
+        r.write32(
+            TEGRA_I2C_TX_FIFO,
+            TEGRA_I2C_HDR_IE_ENABLE | TEGRA_I2C_HDR_READ | addr_wr,
+        );
 
         let mut pos = 0usize;
         while pos < rx.len() {
             let mut got_word = false;
-            for _ in 0..40_000u32 {
+            for _ in 0..400_000u32 {
                 if (r.read32(TEGRA_I2C_FIFO_STATUS) & TEGRA_I2C_FIFO_RX_FULL_MASK) != 0 {
                     got_word = true;
                     break;
