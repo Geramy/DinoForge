@@ -311,6 +311,9 @@ impl SdhciBus for MockSdhciController {
                         // Immediately assert BRR for next block (breaks buggy clear-after-FIFO drivers!)
                         self.int_status |= SDHCI_INT_BRR;
                     } else {
+                        if (self.trns_mode & SDHCI_TRNS_AUTO_CMD12) != 0 {
+                            self.cmd12_count += 1;
+                        }
                         self.xfer_dir = XferDir::None;
                         self.present_state &= !SDHCI_PRESENT_DAT_INHIBIT;
                         self.int_status |= SDHCI_INT_XFER_COMPLETE;
@@ -369,6 +372,9 @@ impl SdhciBus for MockSdhciController {
                         // Immediately assert BWR for next block (breaks buggy clear-after-FIFO drivers!)
                         self.int_status |= SDHCI_INT_BWR;
                     } else {
+                        if (self.trns_mode & SDHCI_TRNS_AUTO_CMD12) != 0 {
+                            self.cmd12_count += 1;
+                        }
                         self.xfer_dir = XferDir::None;
                         self.present_state &= !SDHCI_PRESENT_DAT_INHIBIT;
                         self.int_status |= SDHCI_INT_XFER_COMPLETE;

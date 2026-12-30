@@ -165,10 +165,11 @@ struct Pl011DiagWriter;
 impl core::fmt::Write for Pl011DiagWriter {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         if crate::apple::is_aic_active() { return Ok(()); }
-        const PL011: u64 = 0xffff_8000_0900_0000;
+        let is_tegra_uarta = crate::gic::is_gicv2();
+        let base: u64 = if is_tegra_uarta { 0xffff_8000_7000_6000 } else { 0xffff_8000_0900_0000 };
         for b in s.bytes() {
-            if b == b'\n' { Self::tx(PL011, b'\r'); }
-            Self::tx(PL011, b);
+            if b == b'\n' { Self::tx(base, is_tegra_uarta, b'\r'); }
+            Self::tx(base, is_tegra_uarta, b);
         }
         Ok(())
     }
@@ -177,9 +178,12 @@ impl core::fmt::Write for Pl011DiagWriter {
 #[cfg(target_os = "none")]
 impl Pl011DiagWriter {
     #[inline]
-    fn tx(base: u64, b: u8) {
+    fn tx(base: u64, is_ns16550_32: bool, b: u8) {
         unsafe {
-            while (crate::mmio::mmio_read32(base + 0x18) & (1 << 5)) != 0 { core::hint::spin_loop(); }
+            for _ in 0..100_000u32 {
+                let ready = if is_ns16550_32 { (crate::mmio::mmio_read32(base + 0x14) & 0x20) != 0 } else { (crate::mmio::mmio_read32(base + 0x18) & (1 << 5)) == 0 };
+                if ready { break; }
+            }
             crate::mmio::mmio_write32(base, b as u32);
         }
     }
@@ -379,6 +383,11 @@ pub extern "C" fn dinoforge_aarch64_el1_fault(esr: u64, far: u64, elr: u64) -> !
     LAST_EL1_FAR.store(far, Ordering::Relaxed);
     LAST_EL1_ELR.store(elr, Ordering::Release);
     EL1_FAULT_COUNT.fetch_add(1, Ordering::Relaxed);
+    #[cfg(target_os = "none")]
+    {
+        use core::fmt::Write;
+        let _ = writeln!(Pl011DiagWriter, "[el1-fault] PANIC esr={:#x} far={:#x} elr={:#x}", esr, far, elr);
+    }
     loop {
         #[cfg(target_os = "none")]
         unsafe {

@@ -222,9 +222,9 @@ pub trait PlatformBootBoard: Sized {
         256
     }
 
-    /// Number of 4 KiB pages allocated for the initial kernel stack.
+    /// Number of 4 KiB pages allocated for the initial kernel stack (256 KiB).
     fn kernel_stack_pages(&self) -> usize {
-        16
+        64
     }
 
     /// Minimum physical address span mapped into identity + HHDM windows.

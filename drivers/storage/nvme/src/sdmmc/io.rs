@@ -159,7 +159,10 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         } else {
             (
                 CMD18_READ_MULTI,
-                SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_MULTI | SDHCI_TRNS_READ,
+                SDHCI_TRNS_BLK_CNT_EN
+                    | SDHCI_TRNS_MULTI
+                    | SDHCI_TRNS_AUTO_CMD12
+                    | SDHCI_TRNS_READ,
             )
         };
         let cmd_reg = sdhci_make_cmd(
@@ -214,10 +217,10 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         }
 
         self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT)?;
-        self.bus.write32(SDHCI_INT_STATUS, SDHCI_INT_XFER_COMPLETE);
-        if count > 1 {
-            self.stop_transmission()?;
-        }
+        self.bus.write32(
+            SDHCI_INT_STATUS,
+            SDHCI_INT_CMD_COMPLETE | SDHCI_INT_BRR | SDHCI_INT_BWR | SDHCI_INT_XFER_COMPLETE,
+        );
         Ok(())
     }
 
@@ -232,7 +235,10 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         let (opcode, trns) = if count == 1 {
             (CMD24_WRITE_SINGLE, if use_sdma { SDHCI_TRNS_DMA } else { 0 })
         } else {
-            (CMD25_WRITE_MULTI, SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_MULTI)
+            (
+                CMD25_WRITE_MULTI,
+                SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_MULTI | SDHCI_TRNS_AUTO_CMD12,
+            )
         };
         let cmd_reg = sdhci_make_cmd(
             opcode,
@@ -294,10 +300,10 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         }
 
         self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT)?;
-        self.bus.write32(SDHCI_INT_STATUS, SDHCI_INT_XFER_COMPLETE);
-        if count > 1 {
-            self.stop_transmission()?;
-        }
+        self.bus.write32(
+            SDHCI_INT_STATUS,
+            SDHCI_INT_CMD_COMPLETE | SDHCI_INT_BRR | SDHCI_INT_BWR | SDHCI_INT_XFER_COMPLETE,
+        );
         Ok(())
     }
 

@@ -163,7 +163,8 @@ fn setup_ephemeral_pki(dir: &Path) -> (PkiVerifier, ValidityClock) {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_secs(),
+            .as_secs()
+            + 60,
     );
 
     issue_p384_cert(
