@@ -8,10 +8,14 @@
 
 #![no_std]
 #![no_main]
+#![feature(alloc_error_handler)]
+
+extern crate alloc;
 
 mod bringup;
 mod dram;
 mod entry;
+mod heap;
 mod sd_load;
 mod sdmmc;
 

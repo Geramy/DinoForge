@@ -1,10 +1,11 @@
-//! Zero-alloc MBR/GPT/raw-VBR FAT32 Stage-1 loader over `Sdmmc1` for BPMP Stage-0.
+//! MBR/GPT/raw-VBR FAT32 Stage-1 loader over `Sdmmc1` for BPMP Stage-0.
 //!
 //! Loads `/EFI/DINOFORGE/STAGE1.BIN` directly from microSD into DRAM at `0x8008_0000` using a
-//! single 512-byte IRAM sector buffer (zero heap allocation), handles cluster sizes `spc = 1, 8, 64`
-//! cleanly via multi-block `CMD18`, and validates the ARM64 `ARMd` header.
+//! single 512-byte IRAM sector buffer, handles cluster sizes `spc = 1, 8, 64` via multi-block
+//! `CMD18`, verifies the detached signature, and validates the ARM64 `ARMd` header.
 
 use crate::bringup::{BOOT_CFG, mmio_read32};
+use tegra210_switch1_bpmp_stage0::auth::verify_stage1;
 use crate::sdmmc::Sdmmc1;
 
 const ARM64_IMAGE_MAGIC: u32 = 0x644D_5241; // "ARMd"
@@ -247,6 +248,15 @@ pub fn load_stage1_from_sd(dst_phys: u32) -> Result<u32, &'static str> {
     if s1.is_dir { return Err("STAGE1.BIN is a dir"); }
 
     fs.stream_to_dram(&sd, &mut sec, &s1, dst_phys)?;
+
+    let signature = fs.find_in_dir(&sd, &mut sec, df.cluster, b"STAGE1.BIN.sig")
+        .map_err(|err| if err == "entry not found" { "STAGE1.BIN.sig missing" } else { err })?;
+    if signature.is_dir || signature.cluster < 2 || signature.size < 8 || signature.size > 128 {
+        return Err("STAGE1.BIN.sig invalid");
+    }
+    sd.read_sector(fs.cluster_lba(signature.cluster), &mut sec)?;
+    let stage1 = unsafe { core::slice::from_raw_parts(dst_phys as *const u8, s1.size as usize) };
+    verify_stage1(stage1, &sec[..signature.size as usize])?;
 
     // Validate ARM64 Linux Image header (`ARMd` @ +0x38, non-zero, non-\x7fELF entry)
     let (w0, magic, entry) = (mmio_read32(dst_phys), mmio_read32(dst_phys + 0x38), mmio_read32(dst_phys + 0x40));
