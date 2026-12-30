@@ -26,7 +26,7 @@ use boot_stage_core::config::{
 };
 use boot_stage_core::core::{BootStageCore, BootStageOutcome};
 use boot_stage_core::fdt::FdtView;
-use boot_stage_core::pki_verify::BootVerifyStatus;
+use boot_stage_core::pki_verify::{BootVerifyPolicy, BootVerifyStatus};
 use core::arch::asm;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -152,8 +152,16 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
         execute_kernel_jump: true,
     };
 
-    let mut board =
-        Tegra210Board::new(&SWITCH1_BOOT_CONFIG, aux).with_uart_kind(EarlyUartKind::Ns16550Mmio);
+    // Unverified development is selected by building a distinct Stage-1 image.
+    // SD BOOT.POLICY and MACHINE.TOML cannot lower a signed Stage-1's floor.
+    let policy_floor = if cfg!(feature = "unverified-dev") {
+        BootVerifyPolicy::UnlockedDev
+    } else {
+        BootVerifyPolicy::Enforcing
+    };
+    let mut board = Tegra210Board::new(&SWITCH1_BOOT_CONFIG, aux)
+        .with_uart_kind(EarlyUartKind::Ns16550Mmio)
+        .with_boot_policy_floor(policy_floor);
     if let Err(err) = board.attach_from_dram() {
         early_log("[DINOBOOT-STAGE1] FATAL: DRAM attach / peripheral bringup failed: ");
         early_log(err);

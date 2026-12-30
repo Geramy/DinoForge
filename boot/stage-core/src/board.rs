@@ -5,7 +5,7 @@ use runtime_abi::{EarlyUartKind, FirmwareTableKind, FramebufferInfo, MemoryKind}
 
 use crate::config::BootStageConfig;
 use crate::paging::{PageTableBuilder, PageTableDialect};
-use crate::pki_verify::{BOOT_MONOTONIC_FLOOR_UNIX, BootVerifyOutcome};
+use crate::pki_verify::{BOOT_MONOTONIC_FLOOR_UNIX, BootVerifyOutcome, BootVerifyPolicy};
 
 /// Default higher-half direct map offset shared across x86_64, AArch64, and RISC-V Sv48.
 pub const DEFAULT_HHDM_OFFSET: u64 = 0xffff_8000_0000_0000;
@@ -128,6 +128,12 @@ pub trait PlatformBootBoard: Sized {
     /// Profile-driven hardware & controller configuration generated from `profiles/*.toml`.
     fn board_config(&self) -> &BootStageConfig {
         &BootStageConfig::DEFAULT
+    }
+
+    /// Minimum kernel verification policy fixed by the already trusted boot stage.
+    /// SD-loaded policy files may request stricter verification but cannot lower this floor.
+    fn boot_policy_floor(&self) -> BootVerifyPolicy {
+        BootVerifyPolicy::UnlockedDev
     }
 
     /// Expected ELF64 `e_machine` constant (`EM_X86_64=62`, `EM_AARCH64=183`, `EM_RISCV=243`).

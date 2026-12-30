@@ -7,11 +7,23 @@ description = "Bare-metal ARMv4T (ARM7TDMI) BPMP Stage-0 IRAM payload for Ninten
 
 [workspace]
 
+[features]
+default = ["bpmp-bare-metal"]
+bpmp-bare-metal = []
+stage1-test-key = []
+
+[dependencies]
+kernel-crypto-pki = { path = "../../../../kernel/crypto-pki" }
+
+[dev-dependencies]
+tempfile = "3"
+
 [[bin]]
 name = "bpmp-stage0"
 path = "src/main.rs"
 test = false
 bench = false
+required-features = ["bpmp-bare-metal"]
 
 [profile.dev]
 opt-level = "z"

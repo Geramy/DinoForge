@@ -25,7 +25,7 @@ use boot_stage_core::core::derive_hw_fingerprint;
 use boot_stage_core::elf_load::EM_AARCH64;
 use boot_stage_core::fat32::{BlockSource, Fat32Volume};
 use boot_stage_core::paging::{PageTableBuilder, PageTableDialect};
-use boot_stage_core::pki_verify::BootVerifyOutcome;
+use boot_stage_core::pki_verify::{BootVerifyOutcome, BootVerifyPolicy};
 use boot_stage_core::ramdisk::{SliceBlockSource, find_esp_partition};
 use kernel_driver_kit::mmio::MmioRegion;
 use runtime_abi::{EarlyUartKind, FirmwareTableKind, FramebufferInfo, MemoryKind, PixelFormat};
@@ -88,6 +88,7 @@ impl BlockSource for StorageSource<'_> {
 /// Profile-driven `PlatformBootBoard` for NVIDIA Tegra X1 (`T210` / `T210B01`).
 pub struct Tegra210Board<'a> {
     cfg: &'a BootStageConfig,
+    boot_policy_floor: BootVerifyPolicy,
     aux: TegraAuxMmio,
     soc_rev: SocRevision,
     strap_id: u8,
@@ -109,7 +110,8 @@ impl<'a> Tegra210Board<'a> {
     pub fn new(cfg: &'a BootStageConfig, aux: TegraAuxMmio) -> Self {
         let dram_size = (cfg.memory_training.max_size_mib as u64).saturating_mul(1024 * 1024);
         Self {
-            cfg, aux, soc_rev: cfg.soc_rev, strap_id: 0,
+            cfg, aux, boot_policy_floor: BootVerifyPolicy::UnlockedDev,
+            soc_rev: cfg.soc_rev, strap_id: 0,
             dram_base: cfg.memory_training.dram_base, dram_size_bytes: dram_size,
             framebuffer: None, sdmmc: TegraSdmmc1::from_config(cfg), slice_disk: None,
             dsi_init_seq: &[], dc_init_seq: &[], pool_offset: 0, log_bytes: 0,
@@ -118,6 +120,7 @@ impl<'a> Tegra210Board<'a> {
     }
 
     pub fn with_uart_kind(mut self, kind: EarlyUartKind) -> Self { self.uart_kind_override = Some(kind); self }
+    pub fn with_boot_policy_floor(mut self, policy: BootVerifyPolicy) -> Self { self.boot_policy_floor = policy; self }
     pub fn detached_default() -> Self { Self::new(&BootStageConfig::DEFAULT, TegraAuxMmio::empty()) }
     pub fn with_storage_image(mut self, disk_image: &'a [u8]) -> Self { self.slice_disk = Some(disk_image); self }
     pub fn with_dsi_dc_sequences(mut self, dsi_seq: &'a [RegWrite32], dc_seq: &'a [RegWrite32]) -> Self {
@@ -233,6 +236,7 @@ impl<'a> Tegra210Board<'a> {
 }
 
 impl PlatformBootBoard for Tegra210Board<'_> {
+    fn boot_policy_floor(&self) -> BootVerifyPolicy { self.boot_policy_floor }
     fn board_config(&self) -> &BootStageConfig { self.cfg }
     fn elf_machine(&self) -> u16 { EM_AARCH64 }
     fn paging_dialect(&self) -> PageTableDialect { PageTableDialect::AArch64 }

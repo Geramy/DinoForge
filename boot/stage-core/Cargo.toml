@@ -7,6 +7,9 @@ description = "Arch-neutral #![no_std] DinoBoot stage-core library: CRTP Platfor
 
 [workspace]
 
+[features]
+ephemeral-test-trust = []
+
 [dependencies]
 blake3 = { version = "1", default-features = false, features = ["pure"] }
 runtime-abi = { path = "../../runtime/abi" }

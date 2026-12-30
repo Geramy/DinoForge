@@ -17,12 +17,16 @@ pub use crate::sig_envelope::{
 };
 
 /// Public PEM of the pinned `DinoForgeOS Root CA`.
-pub const PINNED_ROOT_CA_PEM: &str =
-    include_str!("../../../config/certs/dinoforge-root-ca.crt");
+#[cfg(not(feature = "ephemeral-test-trust"))]
+pub const PINNED_ROOT_CA_PEM: &str = include_str!("../../../config/certs/dinoforge-root-ca.crt");
+#[cfg(feature = "ephemeral-test-trust")]
+pub const PINNED_ROOT_CA_PEM: &str = include_str!(env!("STAGE1_TEST_ROOT_CERT_FILE"));
 
 /// Public PEM of the pinned `DinoForgeOS Tier-0 Kernel CA`.
-pub const PINNED_TIER0_CA_PEM: &str =
-    include_str!("../../../config/certs/dinoforge-tier0-kernel-ca.crt");
+#[cfg(not(feature = "ephemeral-test-trust"))]
+pub const PINNED_TIER0_CA_PEM: &str = include_str!("../../../config/certs/dinoforge-tier0-kernel-ca.crt");
+#[cfg(feature = "ephemeral-test-trust")]
+pub const PINNED_TIER0_CA_PEM: &str = include_str!(env!("STAGE1_TEST_TIER0_CERT_FILE"));
 
 /// Early-boot monotonic floor (2025-01-01T00:00:00Z) used when firmware RTC is untrusted.
 pub const BOOT_MONOTONIC_FLOOR_UNIX: u64 = 1_735_689_600;
@@ -101,7 +105,13 @@ pub struct BootVerifyOutcome {
 /// Constructs a `#![no_std]` `PkiVerifier` anchored to the pinned `DinoForgeOS Root CA`
 /// and pre-loaded with the pinned public `DinoForgeOS Tier-0 Kernel CA`.
 pub fn pinned_tier0_verifier(clock: ValidityClock) -> Result<PkiVerifier, BootVerifyError> {
+    #[cfg(not(feature = "ephemeral-test-trust"))]
     let mut verifier = PkiVerifier::with_pinned_root(clock)?;
+    #[cfg(feature = "ephemeral-test-trust")]
+    let mut verifier = PkiVerifier::with_custom_root(
+        X509Certificate::from_pem_or_der(PINNED_ROOT_CA_PEM.as_bytes())?,
+        clock,
+    )?;
     let tier0_ca = X509Certificate::from_pem_or_der(PINNED_TIER0_CA_PEM.as_bytes())?;
     verifier.add_tier_ca(PkiTier::Tier0Kernel, tier0_ca, clock)?;
     Ok(verifier)

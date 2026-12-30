@@ -311,7 +311,9 @@ fn main() {
 
     println!("cargo:rerun-if-changed={}", linker_ld.display());
     println!("cargo:rerun-if-env-changed=DINOFORGE_BOOT_CFG_RS");
-    println!("cargo:rustc-link-arg=-T{}", linker_ld.display());
+    if env::var("TARGET").as_deref() == Ok("armv4t-none-eabi") {
+        println!("cargo:rustc-link-arg-bin=bpmp-stage0=-T{}", linker_ld.display());
+    }
 
     let body = match env::var("DINOFORGE_BOOT_CFG_RS") {
         Ok(path) if !path.trim().is_empty() => {

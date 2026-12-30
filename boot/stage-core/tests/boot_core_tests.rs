@@ -138,6 +138,7 @@ struct MockBoard {
     extra_handoff_called: bool,
     last_jump: Option<KernelJumpArgs>,
     hw_fp: [u8; 32],
+    boot_policy_floor: BootVerifyPolicy,
 }
 
 impl MockBoard {
@@ -152,6 +153,7 @@ impl MockBoard {
             extra_handoff_called: false,
             last_jump: None,
             hw_fp: derive_hw_fingerprint("aarch64", b"mock-midr-el1"),
+            boot_policy_floor: BootVerifyPolicy::UnlockedDev,
         }
     }
 
@@ -166,6 +168,7 @@ impl MockBoard {
 }
 
 impl PlatformBootBoard for MockBoard {
+    fn boot_policy_floor(&self) -> BootVerifyPolicy { self.boot_policy_floor }
     fn board_config(&self) -> &BootStageConfig {
         &MOCK_STAGE_CONFIG
     }
@@ -353,6 +356,19 @@ fn boot_stage_core_executes_full_unlocked_dev_pipeline() {
         .insert(BootFileId::BootPolicy.posix_path(), b"enforcing\n".to_vec());
     let mut enforcing_core = BootStageCore::new(enforcing_board);
     assert!(enforcing_core.boot().is_err());
+
+    // SD policy cannot lower an enforcing floor fixed in the authenticated stage.
+    let mut downgraded_board = MockBoard::new();
+    downgraded_board.boot_policy_floor = BootVerifyPolicy::Enforcing;
+    downgraded_board.files.insert(
+        BootFileId::KernelImage.posix_path(),
+        build_test_elf64(EM_AARCH64, 0xffff_ffff_8000_0040, b"\x00\x00\x00\x00", b"X", 0),
+    );
+    downgraded_board
+        .files
+        .insert(BootFileId::BootPolicy.posix_path(), b"unlocked_dev\n".to_vec());
+    let mut downgraded_core = BootStageCore::new(downgraded_board);
+    assert!(downgraded_core.boot().is_err());
 }
 
 #[test]

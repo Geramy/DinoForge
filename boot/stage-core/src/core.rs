@@ -15,7 +15,7 @@ use crate::handoff::{
 };
 use crate::paging::{FramePool, PageTableBuilder, map_hhdm_and_framebuffer};
 use crate::pki_verify::{
-    BootVerifyOutcome, BootVerifyStatus, parse_boot_policy, verify_kernel_image,
+    BootVerifyOutcome, BootVerifyPolicy, BootVerifyStatus, parse_boot_policy, verify_kernel_image,
 };
 
 const MAX_BOARD_MMAP_ENTRIES: usize = 512;
@@ -103,10 +103,15 @@ impl<B: PlatformBootBoard> BootStageCore<B> {
         };
 
         let policy_slice = self.board.load_boot_file(BootFileId::BootPolicy)?;
-        let verify_policy = {
+        let requested_policy = {
             let policy_bytes = policy_slice.map(|s| unsafe { self.slice_of(s) });
             let machine_bytes = machine_slice.map(|s| unsafe { self.slice_of(s) });
             parse_boot_policy(policy_bytes, machine_bytes)
+        };
+        let verify_policy = if self.board.boot_policy_floor() == BootVerifyPolicy::Enforcing {
+            BootVerifyPolicy::Enforcing
+        } else {
+            requested_policy
         };
 
         let kernel_slice = self
