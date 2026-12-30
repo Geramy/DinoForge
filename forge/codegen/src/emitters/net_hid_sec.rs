@@ -232,9 +232,13 @@ fn emit_hid_and_biometrics(
     }
     if has_joycon_rail {
         if let Some(gpio_base) = manifest.boot.gpio_base {
+            let pmic_expr = match manifest.boot.pmic.i2c_base {
+                Some(base) => format!("Some(boot_info.hhdm_offset + 0x{base:x})"),
+                None => "None".to_string(),
+            };
             plan.add_field(
                 "pub buttons0: drv_touch_hid::SwitchButtons,",
-                format!("buttons0: drv_touch_hid::SwitchButtons::new(Some(boot_info.hhdm_offset + 0x{gpio_base:x})),"),
+                format!("buttons0: drv_touch_hid::SwitchButtons::new_with_pmic(Some(boot_info.hhdm_offset + 0x{gpio_base:x}), {pmic_expr}),"),
             );
             plan.platform_input_poll = Some("self.buttons0.poll(now_ns)".to_string());
         }

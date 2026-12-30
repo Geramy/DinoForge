@@ -162,6 +162,8 @@ static SWITCH1_BOOT_PINS: &[PinmuxEntry] = &[
 ];
 
 static SWITCH1_BOOT_GPIOS: &[GpioPinEntry] = &[
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x0C, bit: 6, output: false, high: false },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x0C, bit: 7, output: false, high: false },
     GpioPinEntry { bank_offset: 0x0100, port_offset: 0x00, bit: 4, output: true, high: true },
     GpioPinEntry { bank_offset: 0x0200, port_offset: 0x00, bit: 0, output: true, high: true },
     GpioPinEntry { bank_offset: 0x0200, port_offset: 0x00, bit: 1, output: true, high: true },

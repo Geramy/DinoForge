@@ -448,6 +448,9 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
     assert!(lib_rs.contains("drv_wifi_universal::brcm_bcm4356_switch_descriptor()"));
     assert!(lib_rs.contains("pub joycon0: drv_touch_hid::JoyConRailDevice,"));
     assert!(lib_rs.contains("pub buttons0: drv_touch_hid::SwitchButtons,"));
+    assert!(lib_rs.contains(
+        "drv_touch_hid::SwitchButtons::new_with_pmic(Some(boot_info.hhdm_offset + 0x6000d000), Some(boot_info.hhdm_offset + 0x7000d000))"
+    ));
     assert!(lib_rs.contains("fn poll_input(&mut self, now_ns: u64) -> Option<runtime_abi::syscall::InputEventAbi>"));
     assert!(lib_rs.contains(
         "drv_touch_hid::open_joycon_rail(Some(boot_info.hhdm_offset + 0x70006040), Some(boot_info.hhdm_offset + 0x70006200))"
