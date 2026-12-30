@@ -1,0 +1,11 @@
+[package]
+name = "tegra210-switch1-bpmp-i2c-host-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[test]]
+name = "i2c_config_load_tests"
+path = "i2c_config_load_tests.rs"
