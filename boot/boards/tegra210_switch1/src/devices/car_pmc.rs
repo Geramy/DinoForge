@@ -194,6 +194,79 @@ impl CarPmcController {
         let _ = self.ungate_partition(PMC_PARTID_SOR);
     }
 
+    /// Configures `PLLMB` (safe 204 MHz DRAM clock) with a bounded lock-wait spin.
+    pub fn configure_pllmb(&mut self) -> bool {
+        self.wr(self.mmio.car, CAR_PLLMB_MISC1, 0x0000_0000);
+        self.wr(self.mmio.car, CAR_PLLMB_BASE, CAR_PLLMB_204MHZ_BASE);
+        if self.mmio.car.is_none() {
+            return true;
+        }
+        for _ in 0..10_000 {
+            if (self.rd(self.mmio.car, CAR_PLLMB_BASE) & CAR_PLL_LOCK) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Ungates and deasserts `MC` and `EMC` clocks/resets sourced from `PLLMB`.
+    pub fn enable_mc_emc_clocks(&mut self) {
+        let mask = CAR_DEV_H_MC | CAR_DEV_H_EMC;
+        self.wr(self.mmio.car, CAR_RST_DEV_H_SET, mask);
+        self.wr(self.mmio.car, CAR_CLK_ENB_H_SET, mask);
+        self.wr(self.mmio.car, CAR_CLK_SOURCE_EMC, CAR_CLK_SOURCE_EMC_PLLMB);
+        self.wr(self.mmio.car, CAR_RST_DEV_H_CLR, mask);
+    }
+
+    /// Configures Switch 1 `SDMMC1` pinmux pads (`PINMUX_AUX_SDMMC1_*`), `PMC` 3.3V IO rail,
+    /// and `GPIO_E4` (`0x6000_D100` Bank 2 Port E bit 4) 3.3V microSD slot power switch.
+    pub fn configure_sdmmc1_pins_and_power(
+        &mut self,
+        pinmux: Option<MmioRegion>,
+        gpio_bank2: Option<MmioRegion>,
+    ) {
+        // Enable SDMMC1 IO pad power rail in PMC at 3.3V.
+        let no_io = self.rd(self.mmio.pmc, PMC_NO_IOPOWER) & !PMC_SDMMC1_IO_RAIL_BIT;
+        self.wr(self.mmio.pmc, PMC_NO_IOPOWER, no_io);
+        let pwr_det = self.rd(self.mmio.pmc, PMC_PWR_DET) | PMC_SDMMC1_IO_RAIL_BIT;
+        self.wr(self.mmio.pmc, PMC_PWR_DET, pwr_det);
+        let pwr_val = self.rd(self.mmio.pmc, PMC_PWR_DET_VAL) | PMC_SDMMC1_IO_RAIL_BIT;
+        self.wr(self.mmio.pmc, PMC_PWR_DET_VAL, pwr_val);
+
+        // Route DMIC3_CLK pad as GPIO_E4 output and drive high to enable 3.3V microSD slot power.
+        self.wr(pinmux, PINMUX_AUX_DMIC3_CLK, PINMUX_PULL_DOWN);
+        let cnf = self.rd(gpio_bank2, GPIO_CNF_PORT_E) | GPIO_E4_BIT;
+        self.wr(gpio_bank2, GPIO_CNF_PORT_E, cnf);
+        let oe = self.rd(gpio_bank2, GPIO_OE_PORT_E) | GPIO_E4_BIT;
+        self.wr(gpio_bank2, GPIO_OE_PORT_E, oe);
+        let out = self.rd(gpio_bank2, GPIO_OUT_PORT_E) | GPIO_E4_BIT;
+        self.wr(gpio_bank2, GPIO_OUT_PORT_E, out);
+
+        // Unpark and configure SDMMC1 CLK/CMD/DAT0..3 pads (function 0, input enabled).
+        self.wr(pinmux, PINMUX_AUX_SDMMC1_CLK, PINMUX_SDMMC1_CLK_VAL);
+        self.wr(pinmux, PINMUX_AUX_SDMMC1_CMD, PINMUX_SDMMC1_DATA_VAL);
+        self.wr(pinmux, PINMUX_AUX_SDMMC1_DAT3, PINMUX_SDMMC1_DATA_VAL);
+        self.wr(pinmux, PINMUX_AUX_SDMMC1_DAT2, PINMUX_SDMMC1_DATA_VAL);
+        self.wr(pinmux, PINMUX_AUX_SDMMC1_DAT1, PINMUX_SDMMC1_DATA_VAL);
+        self.wr(pinmux, PINMUX_AUX_SDMMC1_DAT0, PINMUX_SDMMC1_DATA_VAL);
+        if self.mmio.apb_misc.is_some() {
+            self.wr(self.mmio.apb_misc, APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL, 0x1010_0000);
+        }
+    }
+
+    /// Enables Tegra210 `SYSCTR0` (`0x700F_0000`) at 19.2 MHz (`EN | HDBG`) so ARM Generic Timer
+    /// (`CNTVCT_EL0` / `CNTPCT_EL0`) ticks reliably on physical Switch 1 and `qemu-t210`.
+    pub fn enable_sysctr0(&mut self, sysctr0: Option<MmioRegion>) {
+        self.wr(sysctr0, SYSCTR0_CNTFID0, SYSCTR0_FREQ_19_2MHZ);
+        self.wr(sysctr0, SYSCTR0_CNTCR, SYSCTR0_CNTCR_EN_HDBG);
+    }
+
+    /// Sets `PMC_SCRATCH0` RCM recovery flag so physical Switch 1 hardware recovers cleanly on reset.
+    pub fn mark_rcm_recovery(&mut self) {
+        let cur = self.rd(self.mmio.pmc, PMC_SCRATCH0);
+        self.wr(self.mmio.pmc, PMC_SCRATCH0, cur | PMC_SCRATCH0_MODE_RCM);
+    }
+
     /// Programs `SB_AA64_RESET_{LOW,HIGH}` and releases CCPLEX Cortex-A57 Core 0 in AArch64 EL3.
     pub fn reset_and_launch_ccplex(&mut self, entry_phys: u64) -> Result<(), &'static str> {
         if entry_phys == 0 || (entry_phys & 0x3) != 0 {

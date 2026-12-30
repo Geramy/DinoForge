@@ -241,8 +241,8 @@ virtual_mmio_bridge = true
 
 [[drivers.fixed]]
 name = "serial0"
-driver = "pl011-uart"
-bus = "mmio"
+driver = "serial-uart"
+bus = "mmio32"
 base = 0x70006000
 
 [[drivers.fixed]]

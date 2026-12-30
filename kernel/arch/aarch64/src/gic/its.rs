@@ -216,7 +216,7 @@ pub(super) unsafe fn configure_secondary_redistributor_lpis(gicr: u64) {
 pub fn configure_its_msi(target_cpu: u32, vector: u8) -> bool {
     #[cfg(target_os = "none")]
     {
-        if !super::is_active() || crate::apple::is_aic_active() {
+        if !super::is_active() || crate::apple::is_aic_active() || super::is_gicv2() {
             return false;
         }
         if !GITS_ACTIVE.load(Ordering::Acquire) {

@@ -96,9 +96,15 @@ impl DriverEmitter for StorageEmitter {
                 );
             }
         } else if has_tegra_sdmmc {
+            let sdmmc_base = manifest
+                .fixed_driver("tegra-sdmmc")
+                .and_then(|d| d.base)
+                .unwrap_or(0x700B_0000);
             plan.add_field(
                 "pub storage0: drv_nvme::TegraSdmmcDevice<TargetDma>,",
-                "storage0: drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, None, 62_914_560),",
+                format!(
+                    "storage0: drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, Some(boot_info.hhdm_offset + 0x{sdmmc_base:x}), 62_914_560),"
+                ),
             );
             if !has_virtio_blk {
                 plan.set_boot_block(

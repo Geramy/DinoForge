@@ -5,6 +5,7 @@
 
 // --- APB_MISC & FUSE register offsets ---
 pub const APB_MISC_GP_HIDREV: u64 = 0x804;
+pub const APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL: u64 = 0xA98;
 pub const HIDREV_CHIP_ID_SHIFT: u32 = 8;
 pub const HIDREV_CHIP_ID_MASK: u32 = 0xFF;
 pub const HIDREV_CHIP_ID_T210: u32 = 0x21;
@@ -15,6 +16,29 @@ pub const HIDREV_MAJOR_MARIKO: u32 = 0x2;
 
 pub const FUSE_SKU_INFO: u64 = 0x110;
 pub const FUSE_SKU_T210B01_MARIKO: u32 = 0x83;
+
+// --- PINMUX_AUX (`0x7000_3000`) & GPIO Bank 2 (`0x6000_D100`) register offsets ---
+pub const PINMUX_AUX_BASE: u64 = 0x7000_3000;
+pub const PINMUX_AUX_SDMMC1_CLK: u64 = 0x000;
+pub const PINMUX_AUX_SDMMC1_CMD: u64 = 0x004;
+pub const PINMUX_AUX_SDMMC1_DAT3: u64 = 0x008;
+pub const PINMUX_AUX_SDMMC1_DAT2: u64 = 0x00C;
+pub const PINMUX_AUX_SDMMC1_DAT1: u64 = 0x010;
+pub const PINMUX_AUX_SDMMC1_DAT0: u64 = 0x014;
+pub const PINMUX_AUX_DMIC3_CLK: u64 = 0x0B4; // GPIO_E4 (Switch 1 microSD 3.3V power switch)
+pub const PINMUX_PULL_DOWN: u32 = 1 << 2;
+pub const PINMUX_PULL_UP: u32 = 2 << 2;
+pub const PINMUX_TRISTATE: u32 = 1 << 4;
+pub const PINMUX_PARK: u32 = 1 << 5;
+pub const PINMUX_E_INPUT: u32 = 1 << 6;
+pub const PINMUX_SDMMC1_CLK_VAL: u32 = PINMUX_E_INPUT | PINMUX_PULL_DOWN;
+pub const PINMUX_SDMMC1_DATA_VAL: u32 = PINMUX_E_INPUT | PINMUX_PULL_UP;
+
+pub const GPIO_BANK2_BASE: u64 = 0x6000_D100; // Ports E (0), F (1), G (2), H (3)
+pub const GPIO_CNF_PORT_E: u64 = 0x00;
+pub const GPIO_OE_PORT_E: u64 = 0x10;
+pub const GPIO_OUT_PORT_E: u64 = 0x20;
+pub const GPIO_E4_BIT: u32 = 1 << 4;
 
 // --- CAR (Clock and Reset Controller) register offsets ---
 pub const CAR_CCLK_BURST_POLICY: u64 = 0x020;
@@ -33,6 +57,7 @@ pub const CAR_CLK_SOURCE_DISP1: u64 = 0x138;
 pub const CAR_CLK_SOURCE_SDMMC1: u64 = 0x150;
 pub const CAR_CLK_SOURCE_UARTA: u64 = 0x178;
 pub const CAR_CLK_SOURCE_EMC: u64 = 0x19C;
+pub const CAR_CLK_SOURCE_EMC_PLLMB: u32 = 0x6001_0000;
 pub const CAR_RST_DEV_L_SET: u64 = 0x300;
 pub const CAR_RST_DEV_L_CLR: u64 = 0x304;
 pub const CAR_RST_DEV_H_SET: u64 = 0x308;
@@ -43,7 +68,11 @@ pub const CAR_CPU_SOFTRST_CTRL2: u64 = 0x388;
 pub const CAR_RST_CPUG_CMPLX_SET: u64 = 0x450;
 pub const CAR_RST_CPUG_CMPLX_CLR: u64 = 0x454;
 pub const CAR_CLK_CPUG_CMPLX_SET: u64 = 0x460;
+pub const CAR_PLLMB_BASE: u64 = 0x5E8;
+pub const CAR_PLLMB_MISC1: u64 = 0x5EC;
+pub const CAR_PLL_LOCK: u32 = 1 << 27;
 pub const CAR_PLL_ENABLE: u32 = 1 << 30;
+pub const CAR_PLLMB_204MHZ_BASE: u32 = CAR_PLL_ENABLE | (1 << 20) | (0x20 << 8) | 0x03;
 
 pub const CAR_DEV_L_UARTA: u32 = 1 << 6;
 pub const CAR_DEV_L_I2C1: u32 = 1 << 12;
@@ -58,9 +87,21 @@ pub const CAR_DEV_H_EMC: u32 = 1 << 25;
 pub const PMC_CNTRL: u64 = 0x000;
 pub const PMC_PWRGATE_TOGGLE: u64 = 0x030;
 pub const PMC_PWRGATE_STATUS: u64 = 0x038;
+pub const PMC_NO_IOPOWER: u64 = 0x044;
+pub const PMC_PWR_DET: u64 = 0x048;
 pub const PMC_SCRATCH0: u64 = 0x050;
+pub const PMC_SCRATCH0_MODE_RCM: u32 = 1 << 1;
+pub const PMC_PWR_DET_VAL: u64 = 0x0E4;
 pub const PMC_STRAPPING_OPT_A: u64 = 0x464;
 pub const PMC_PWRGATE_START: u32 = 1 << 8;
+pub const PMC_SDMMC1_IO_RAIL_BIT: u32 = 1 << 12;
+
+// --- Tegra210 System Counter (`SYSCTR0` @ `0x700F_0000`) ---
+pub const SYSCTR0_BASE: u64 = 0x700F_0000;
+pub const SYSCTR0_CNTCR: u64 = 0x00;
+pub const SYSCTR0_CNTFID0: u64 = 0x20;
+pub const SYSCTR0_CNTCR_EN_HDBG: u32 = 0x0000_0003; // EN | HDBG
+pub const SYSCTR0_FREQ_19_2MHZ: u32 = 19_200_000; // 0x0124_F800
 pub const PMC_PARTID_CRAIL: u32 = 0;
 pub const PMC_PARTID_CE0: u32 = 14;
 pub const PMC_PARTID_CE1: u32 = 9;

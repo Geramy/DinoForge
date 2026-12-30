@@ -11,6 +11,7 @@
 extern crate alloc;
 
 mod alloc_bump;
+mod el3_monitor;
 mod entry;
 mod handoff;
 mod profiles;
@@ -25,6 +26,7 @@ use boot_stage_core::config::{
 };
 use boot_stage_core::core::{BootStageCore, BootStageOutcome};
 use boot_stage_core::fdt::FdtView;
+use boot_stage_core::pki_verify::BootVerifyStatus;
 use core::arch::asm;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -132,7 +134,7 @@ fn probe_platform(fdt: Option<FdtView<'_>>) -> (PlatformKind, u64, u8) {
 }
 
 fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
-    early_log("[DINOBOOT-STAGE1] platform=tegra210 bringing up CAR/PMC/PMIC/EMC/SDMMC1/DC0/GICv2\n");
+    early_log("[DINOBOOT-STAGE1] platform=tegra210 attaching DRAM + SDMMC1/DC0/DSI/GICv2\n");
 
     let aux = TegraAuxMmio {
         flow_base: TEGRA_FLOW_BASE,
@@ -150,9 +152,10 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
         execute_kernel_jump: true,
     };
 
-    let mut board = Tegra210Board::new(&SWITCH1_BOOT_CONFIG, aux);
-    if let Err(err) = board.bringup_silicon() {
-        early_log("[DINOBOOT-STAGE1] FATAL: silicon bringup failed: ");
+    let mut board =
+        Tegra210Board::new(&SWITCH1_BOOT_CONFIG, aux).with_uart_kind(EarlyUartKind::Ns16550Mmio);
+    if let Err(err) = board.attach_from_dram() {
+        early_log("[DINOBOOT-STAGE1] FATAL: DRAM attach / peripheral bringup failed: ");
         early_log(err);
         early_log("\n");
         halt_cpu();
@@ -161,7 +164,14 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
     let mut core = BootStageCore::new(board);
     match core.boot() {
         Ok(BootStageOutcome::JumpedToKernel(summary)) => {
-            early_log("[DINOBOOT-STAGE1] Tier-0 verified & HHDM mapped -> executing AArch64 kernel handoff\n");
+            match summary.verify_outcome.status {
+                BootVerifyStatus::Verified => {
+                    early_log("[DINOBOOT-STAGE1] Tier-0 verified & HHDM mapped -> executing AArch64 kernel handoff\n");
+                }
+                BootVerifyStatus::UnlockedDev => {
+                    early_log("[DINOBOOT-STAGE1] UnlockedDev (UNVERIFIED) & HHDM mapped -> executing AArch64 kernel handoff\n");
+                }
+            }
             unsafe { handoff::jump_to_kernel(&summary.jump_args) }
         }
         Ok(BootStageOutcome::ChainloadedRecovery) => {
@@ -252,11 +262,20 @@ fn boot_qemu_virt(fdt_ptr: u64, fdt: Option<FdtView<'_>>, uart_base: u64) -> ! {
     aux.execute_kernel_jump = true;
 
     let disk = unsafe { core::slice::from_raw_parts(initrd.base as *const u8, initrd.size as usize) };
-    let board = Tegra210Board::new(&qemu_cfg, aux).with_storage_image(disk);
+    let board = Tegra210Board::new(&qemu_cfg, aux)
+        .with_uart_kind(EarlyUartKind::Pl011Mmio)
+        .with_storage_image(disk);
     let mut core = BootStageCore::new(board);
     match core.boot() {
         Ok(BootStageOutcome::JumpedToKernel(summary)) => {
-            early_log("[DINOBOOT-STAGE1] QEMU virt initrd verified & mapped -> executing AArch64 kernel handoff\n");
+            match summary.verify_outcome.status {
+                BootVerifyStatus::Verified => {
+                    early_log("[DINOBOOT-STAGE1] QEMU virt Tier-0 verified & mapped -> executing AArch64 kernel handoff\n");
+                }
+                BootVerifyStatus::UnlockedDev => {
+                    early_log("[DINOBOOT-STAGE1] QEMU virt UnlockedDev (UNVERIFIED) & mapped -> executing AArch64 kernel handoff\n");
+                }
+            }
             unsafe { handoff::jump_to_kernel(&summary.jump_args) }
         }
         Ok(BootStageOutcome::ChainloadedRecovery) => {

@@ -191,10 +191,11 @@ fn emit_hid_and_biometrics(
     let has_apple_spi_hid = manifest.has_fixed_driver("apple-spi-hid");
     let has_wacom_spen = manifest.has_fixed_driver("wacom-spen");
     let has_joycon_rail = manifest.has_fixed_driver("joycon-rail");
+    let has_touch_hid = manifest.has_fixed_driver("touch-hid");
 
     plan.add_inventory_const("HAS_JOYCON_RAIL", has_joycon_rail);
 
-    if has_apple_spi_hid || has_wacom_spen || has_joycon_rail {
+    if has_apple_spi_hid || has_wacom_spen || has_joycon_rail || has_touch_hid {
         plan.add_dep("drv-touch-hid", repo_root.join("drivers/input/touch-hid"));
     }
     if has_apple_spi_hid {
@@ -209,11 +210,41 @@ fn emit_hid_and_biometrics(
             "spen0: kernel_driver_kit::hid_crtp::HidEngine::new(drv_touch_hid::WacomSpenHw::new(None)),",
         );
     }
-    if has_joycon_rail {
+    if has_touch_hid {
+        let sw = if manifest.boot.display.width > 0 {
+            manifest.boot.display.width
+        } else {
+            1280
+        };
+        let sh = if manifest.boot.display.height > 0 {
+            manifest.boot.display.height
+        } else {
+            720
+        };
+        let mmio_expr = match manifest.fixed_driver("touch-hid").and_then(|d| d.base) {
+            Some(base) => format!("Some(boot_info.hhdm_offset + 0x{base:x})"),
+            None => "None".to_string(),
+        };
         plan.add_field(
-            "pub joycon0: drv_touch_hid::JoyConRailDevice,",
-            "joycon0: drv_touch_hid::open_joycon_rail(None, None),",
+            "pub touch0: drv_touch_hid::TouchEngine<drv_touch_hid::I2cHidTouchHw>,",
+            format!("touch0: drv_touch_hid::new_i2c_hid_engine({mmio_expr}, {sw}, {sh}),"),
         );
+    }
+    if has_joycon_rail {
+        let joycon_init = match manifest.fixed_driver("joycon-rail").and_then(|d| d.base) {
+            Some(left_base) => {
+                let right_base = if left_base == 0x7000_6040 {
+                    0x7000_6200
+                } else {
+                    left_base + 0x1C0
+                };
+                format!(
+                    "joycon0: drv_touch_hid::open_joycon_rail(Some(boot_info.hhdm_offset + 0x{left_base:x}), Some(boot_info.hhdm_offset + 0x{right_base:x})),"
+                )
+            }
+            None => "joycon0: drv_touch_hid::open_joycon_rail(None, None),".to_string(),
+        };
+        plan.add_field("pub joycon0: drv_touch_hid::JoyConRailDevice,", joycon_init);
     }
 
     let fp_descriptor: Option<&'static str> = if manifest.has_fixed_driver("qcom-3d-sonic-gen2") {

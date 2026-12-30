@@ -124,16 +124,18 @@ impl<const PAGE_SIZE_BYTES: usize> Arch for Aarch64Arch<PAGE_SIZE_BYTES> {
     }
 
     fn init_traps_and_timer(tick_hz: u32) -> TimerInfo {
-        // Install VBAR_EL1 vectors BEFORE enabling GICv3/Apple AIC + timer IRQs
+        // Install VBAR_EL1 vectors BEFORE enabling GICv2/GICv3/Apple AIC + timer IRQs
         syscall::install_vectors();
         let ticks_per_ms = if PAGE_SIZE_BYTES == 16384 {
             apple::init_aic_and_timer(tick_hz)
         } else {
-            gic::init_gicv3_and_timer(tick_hz)
+            gic::init_gic_and_timer(tick_hz)
         };
         TimerInfo {
             irq_chip_name: if PAGE_SIZE_BYTES == 16384 {
                 "apple-aic"
+            } else if gic::is_gicv2() {
+                "gicv2"
             } else {
                 "gicv3"
             },
@@ -208,6 +210,12 @@ impl<const PAGE_SIZE_BYTES: usize> Arch for Aarch64Arch<PAGE_SIZE_BYTES> {
     }
 
     fn allocate_msi(target: CpuId, vector: u8) -> MsiConfig {
+        if gic::is_gicv2() {
+            return MsiConfig {
+                address: 0,
+                data: vector as u32,
+            };
+        }
         #[cfg(target_os = "none")]
         let addr = if gic::configure_its_msi(target.0, vector) {
             gic::GITS_TRANSLATER_PHYS

@@ -28,6 +28,10 @@ pub const PSCI_RET_ALREADY_ON: i64 = -4;
 
 pub const TEGRA210_CNTFRQ_HZ: u64 = 19_200_000;
 pub const TEGRA210_CORES: usize = 4;
+pub const RESIDENT_EL3_MONITOR_BASE: u64 = 0x8000_0000;
+pub const RESIDENT_EL3_RESERVED_SIZE: u64 = 0x0008_0000;
+pub const RESIDENT_EL3_MAILBOX_BASE: u64 = 0x8000_E000;
+pub const RESIDENT_EL3_STACK_TOP: u64 = 0x8000_FF00;
 
 /// Core lifecycle state tracked by the resident EL3 PSCI state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +194,9 @@ impl PsciController {
                 _ => PSCI_RET_NOT_SUPPORTED,
             },
             PSCI_CPU_ON_64 => {
+                if (arg1 & !0xFF) != 0 {
+                    return PSCI_RET_INVALID_PARAMETERS;
+                }
                 let target = (arg1 & 0xFF) as usize;
                 if target >= TEGRA210_CORES || arg2 == 0 || (arg2 & 0x3) != 0 {
                     return PSCI_RET_INVALID_PARAMETERS;
@@ -212,6 +219,9 @@ impl PsciController {
                 PSCI_RET_SUCCESS
             }
             PSCI_AFFINITY_INFO_64 => {
+                if arg2 != 0 || (arg1 & !0xFF) != 0 {
+                    return PSCI_RET_INVALID_PARAMETERS;
+                }
                 let target = (arg1 & 0xFF) as usize;
                 if target >= TEGRA210_CORES {
                     PSCI_RET_INVALID_PARAMETERS
@@ -231,6 +241,10 @@ impl PsciController {
             }
             PSCI_SYSTEM_OFF => {
                 self.last_system_action = Some(PSCI_SYSTEM_OFF);
+                if let Some(m) = self.pmc {
+                    let cur = m.read32(PMC_CNTRL);
+                    m.write32(PMC_CNTRL, cur | (1 << 8)); // PMC_CNTRL.SIDE_EFFECT_LP0 / power-off
+                }
                 PSCI_RET_SUCCESS
             }
             _ => PSCI_RET_NOT_SUPPORTED,
@@ -315,28 +329,11 @@ pub unsafe fn jump_el1_to_kernel(
     entry_virt: u64,
 ) -> ! {
     let mair: u64 = 0x0000_0000_0000_44FF;
-    let tcr: u64 = 16
-        | (1 << 8)
-        | (1 << 10)
-        | (3 << 12)
-        | (16 << 16)
-        | (1 << 24)
-        | (1 << 26)
-        | (3 << 28)
-        | (2 << 30)
-        | (5 << 32);
+    let tcr: u64 = 16 | (1 << 8) | (1 << 10) | (3 << 12) | (16 << 16)
+        | (1 << 24) | (1 << 26) | (3 << 28) | (2 << 30) | (5 << 32);
     const SCTLR_CLEAR: u64 = (1 << 1) | (1 << 19) | (1 << 24) | (1 << 25);
-    const SCTLR_SET: u64 = (1 << 0)
-        | (1 << 2)
-        | (1 << 3)
-        | (1 << 4)
-        | (1 << 11)
-        | (1 << 12)
-        | (1 << 14)
-        | (1 << 15)
-        | (1 << 22)
-        | (1 << 23)
-        | (1 << 26);
+    const SCTLR_SET: u64 = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 11)
+        | (1 << 12) | (1 << 14) | (1 << 15) | (1 << 22) | (1 << 23) | (1 << 26);
 
     unsafe {
         core::arch::asm!(

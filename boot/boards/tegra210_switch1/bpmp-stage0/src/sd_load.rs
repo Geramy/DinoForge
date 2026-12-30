@@ -1,34 +1,12 @@
-//! Bare-metal Tegra210 `SDMMC1` (`0x700B_0000`) SDHCI driver + zero-alloc MBR/GPT + FAT32 loader.
+//! Zero-alloc MBR/GPT/raw-VBR FAT32 Stage-1 loader over `Sdmmc1` for BPMP Stage-0.
 //!
 //! Loads `/EFI/DINOFORGE/STAGE1.BIN` directly from microSD into DRAM at `0x8008_0000` using a
-//! single 512-byte IRAM sector buffer (zero heap allocation) and validates the ARM64 `ARMd` header.
+//! single 512-byte IRAM sector buffer (zero heap allocation), handles cluster sizes `spc = 1, 8, 64`
+//! cleanly via multi-block `CMD18`, and validates the ARM64 `ARMd` header.
 
-use crate::bringup::{
-    BOOT_CFG, mmio_read8, mmio_read16, mmio_read32, mmio_write8, mmio_write16, mmio_write32,
-    usleep,
-};
+use crate::bringup::{BOOT_CFG, mmio_read32};
+use crate::sdmmc::Sdmmc1;
 
-// SDHCI & Tegra vendor SDMMC register offsets
-const SDHCI_BLK_SIZE: u32 = 0x04;
-const SDHCI_BLK_CNT: u32 = 0x06;
-const SDHCI_ARG: u32 = 0x08;
-const SDHCI_XFER_MODE: u32 = 0x0C;
-const SDHCI_CMD: u32 = 0x0E;
-const SDHCI_RESP0: u32 = 0x10;
-const SDHCI_DATA_PORT: u32 = 0x20;
-const SDHCI_PRESENT: u32 = 0x24;
-const SDHCI_HOST_CTRL: u32 = 0x28;
-const SDHCI_PWR_CTRL: u32 = 0x29;
-const SDHCI_CLK_CTRL: u32 = 0x2C;
-const SDHCI_TIMEOUT: u32 = 0x2E;
-const SDHCI_SW_RESET: u32 = 0x2F;
-const SDHCI_INT_STATUS: u32 = 0x30;
-const SDHCI_INT_ST_EN: u32 = 0x34;
-const SDHCI_INT_SIG_EN: u32 = 0x38;
-const INT_CMD_DONE: u32 = 1 << 0;
-const INT_XFER_DONE: u32 = 1 << 1;
-const INT_BRR: u32 = 1 << 5;
-const INT_ERR: u32 = 0xFFFF_8000;
 const ARM64_IMAGE_MAGIC: u32 = 0x644D_5241; // "ARMd"
 const ELF_MAGIC_LE: u32 = 0x464C_457F; // "\x7fELF"
 const MAX_STAGE1_BYTES: u32 = 64 * 1024 * 1024;
@@ -38,142 +16,6 @@ const GPT_GUID_ESP: [u8; 16] = [
 const GPT_GUID_BASIC: [u8; 16] = [
     0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
 ];
-
-struct Sdmmc1 {
-    base: u32,
-    sdhc: bool,
-    rca: u16,
-}
-
-impl Sdmmc1 {
-    fn set_clock(&self, div: u16) {
-        mmio_write16(self.base + SDHCI_CLK_CTRL, (div << 8) | 0x0001);
-        for _ in 0..10_000u32 {
-            if (mmio_read16(self.base + SDHCI_CLK_CTRL) & 0x0002) != 0 {
-                break;
-            }
-        }
-        mmio_write16(self.base + SDHCI_CLK_CTRL, (div << 8) | 0x0005);
-    }
-
-    fn init(base: u32) -> Result<Self, &'static str> {
-        let mut sd = Self { base, sdhc: true, rca: 0 };
-        mmio_write8(base + SDHCI_SW_RESET, 0x01);
-        for _ in 0..10_000u32 {
-            if (mmio_read8(base + SDHCI_SW_RESET) & 0x01) == 0 {
-                break;
-            }
-        }
-        // Tegra vendor pad/clock calibration registers
-        mmio_write32(base + 0x104, 0x0000_0000);
-        mmio_write32(base + 0x1E0, 0x0007_0007);
-        mmio_write32(base + 0x1E4, 0x2000_0000);
-        mmio_write32(base + 0x100, 0x0000_0001);
-
-        mmio_write8(base + SDHCI_PWR_CTRL, 0x0F); // 3.3V bus power
-        mmio_write8(base + SDHCI_TIMEOUT, 0x0E);
-        sd.set_clock(0x80); // 400 kHz init clock
-        mmio_write32(base + SDHCI_INT_ST_EN, 0xFFFF_FFFF);
-        mmio_write32(base + SDHCI_INT_SIG_EN, 0x0000_0000);
-        usleep(1000);
-
-        sd.cmd(0, 0, 0x00, false)?; // CMD0: GO_IDLE_STATE
-        if (sd.cmd(8, 0x0000_01AA, 0x1A, false)? & 0xFFF) != 0x1AA {
-            return Err("CMD8 mismatch");
-        }
-        let mut ocr = 0u32;
-        for _ in 0..2000u32 {
-            sd.cmd(55, 0, 0x1A, false)?;
-            let r41 = sd.cmd(41, 0x4030_0000, 0x02, false)?;
-            if (r41 & (1 << 31)) != 0 {
-                ocr = r41;
-                break;
-            }
-            usleep(500);
-        }
-        if (ocr & (1 << 31)) == 0 {
-            return Err("ACMD41 timeout");
-        }
-        sd.sdhc = (ocr & (1 << 30)) != 0;
-
-        let _ = sd.cmd(2, 0, 0x09, false)?; // CMD2: ALL_SEND_CID
-        sd.rca = ((sd.cmd(3, 0, 0x1A, false)? >> 16) & 0xFFFF) as u16; // CMD3: RCA
-        let rca_arg = (sd.rca as u32) << 16;
-        sd.cmd(7, rca_arg, 0x1B, false)?; // CMD7: SELECT_CARD
-
-        let use_4bit = BOOT_CFG.storage.bus_width >= 4;
-        if use_4bit {
-            sd.cmd(55, rca_arg, 0x1A, false)?;
-            sd.cmd(6, 0x02, 0x1A, false)?; // ACMD6: 4-bit bus
-        }
-        sd.cmd(16, 512, 0x1A, false)?; // CMD16: block size 512
-        let hc = (if use_4bit { 2 } else { 0 }) | (if BOOT_CFG.storage.max_khz >= 25_000 { 4 } else { 0 });
-        mmio_write8(base + SDHCI_HOST_CTRL, hc);
-        sd.set_clock(if BOOT_CFG.storage.max_khz >= 50_000 { 0x02 } else { 0x04 });
-        Ok(sd)
-    }
-
-    fn wait_int(&self, flag: u32, err: &'static str) -> Result<(), &'static str> {
-        for _ in 0..150_000u32 {
-            let st = mmio_read32(self.base + SDHCI_INT_STATUS);
-            if (st & INT_ERR) != 0 { mmio_write32(self.base + SDHCI_INT_STATUS, st); return Err(err); }
-            if (st & flag) != 0 { return Ok(()); }
-        }
-        Err(err)
-    }
-
-    fn cmd(&self, idx: u8, arg: u32, flags: u16, has_data: bool) -> Result<u32, &'static str> {
-        let mask = if has_data { 0x03 } else { 0x01 };
-        for _ in 0..50_000u32 {
-            if (mmio_read32(self.base + SDHCI_PRESENT) & mask) == 0 { break; }
-        }
-        let stale = mmio_read32(self.base + SDHCI_INT_STATUS);
-        if stale != 0 { mmio_write32(self.base + SDHCI_INT_STATUS, stale); }
-        mmio_write32(self.base + SDHCI_ARG, arg);
-        mmio_write16(self.base + SDHCI_CMD, (((idx as u16) & 0x3F) << 8) | (flags & 0xFF));
-        self.wait_int(INT_CMD_DONE, "SD cmd error")?;
-        if !has_data { mmio_write32(self.base + SDHCI_INT_STATUS, INT_CMD_DONE); }
-        Ok(mmio_read32(self.base + SDHCI_RESP0))
-    }
-
-    fn read_sector(&self, lba: u32, buf: &mut [u8; 512]) -> Result<(), &'static str> {
-        let arg = if self.sdhc { lba } else { lba.wrapping_mul(512) };
-        mmio_write16(self.base + SDHCI_BLK_SIZE, 512);
-        mmio_write16(self.base + SDHCI_BLK_CNT, 1);
-        mmio_write16(self.base + SDHCI_XFER_MODE, 1 << 4);
-        self.cmd(17, arg, 0x3A, true)?; // CMD17
-        self.wait_int(INT_BRR, "SD BRR error")?;
-        for i in 0..128usize {
-            buf[i * 4..i * 4 + 4].copy_from_slice(&mmio_read32(self.base + SDHCI_DATA_PORT).to_le_bytes());
-        }
-        self.wait_int(INT_XFER_DONE, "SD xfer error")?;
-        mmio_write32(self.base + SDHCI_INT_STATUS, INT_CMD_DONE | INT_BRR | INT_XFER_DONE);
-        Ok(())
-    }
-
-    fn read_sectors_dram(&self, lba: u32, count: u16, mut dst: u32) -> Result<(), &'static str> {
-        if count == 0 {
-            return Ok(());
-        }
-        let arg = if self.sdhc { lba } else { lba.wrapping_mul(512) };
-        mmio_write16(self.base + SDHCI_BLK_SIZE, 512);
-        mmio_write16(self.base + SDHCI_BLK_CNT, count);
-        let (op, xfer) = if count == 1 { (17u8, 1u16 << 4) } else { (18u8, 0x0036) };
-        mmio_write16(self.base + SDHCI_XFER_MODE, xfer);
-        self.cmd(op, arg, 0x3A, true)?; // CMD17 / CMD18 (with Auto-CMD12)
-        for _ in 0..count {
-            self.wait_int(INT_BRR, "SD BRR error")?;
-            for _ in 0..128usize {
-                mmio_write32(dst, mmio_read32(self.base + SDHCI_DATA_PORT));
-                dst = dst.wrapping_add(4);
-            }
-            mmio_write32(self.base + SDHCI_INT_STATUS, INT_BRR);
-        }
-        self.wait_int(INT_XFER_DONE, "SD xfer error")?;
-        mmio_write32(self.base + SDHCI_INT_STATUS, INT_CMD_DONE | INT_BRR | INT_XFER_DONE);
-        Ok(())
-    }
-}
 
 struct Fat32 {
     spc: u32,
@@ -189,10 +31,14 @@ struct DirHit {
 }
 
 #[inline]
-fn le16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
+fn le16(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
 
 #[inline]
-fn le32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) }
+fn le32(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
 
 fn parse_bpb(sec: &[u8; 512], part_lba: u32) -> Option<Fat32> {
     if sec[510] != 0x55 || sec[511] != 0xAA {
@@ -200,8 +46,14 @@ fn parse_bpb(sec: &[u8; 512], part_lba: u32) -> Option<Fat32> {
     }
     let (spc, rsvd, nfats, fat32) = (sec[13] as u32, le16(sec, 14) as u32, sec[16] as u32, le32(sec, 36));
     let root = le32(sec, 44) & 0x0FFF_FFFF;
-    if le16(sec, 11) != 512 || spc == 0 || !spc.is_power_of_two() || nfats == 0
-        || le16(sec, 17) != 0 || le16(sec, 22) != 0 || fat32 == 0 || root < 2
+    if le16(sec, 11) != 512
+        || spc == 0
+        || !spc.is_power_of_two()
+        || nfats == 0
+        || le16(sec, 17) != 0
+        || le16(sec, 22) != 0
+        || fat32 == 0
+        || root < 2
     {
         return None;
     }
@@ -241,6 +93,7 @@ fn find_gpt_fat32(sd: &Sdmmc1, sec: &mut [u8; 512]) -> Result<Option<Fat32>, &'s
 
 fn find_fat32(sd: &Sdmmc1, sec: &mut [u8; 512]) -> Result<Fat32, &'static str> {
     sd.read_sector(0, sec)?;
+    // Support raw-VBR (superfloppy) FAT32 directly at LBA 0
     if let Some(fs) = parse_bpb(sec, 0) {
         return Ok(fs);
     }
@@ -253,7 +106,7 @@ fn find_fat32(sd: &Sdmmc1, sec: &mut [u8; 512]) -> Result<Fat32, &'static str> {
         let p = 446 + i * 16;
         match sec[p + 4] {
             0xEE => is_gpt = true,
-            0x0B | 0x0C | 0xEF => mbr_lbas[i] = le32(sec, p + 8),
+            0x0B | 0x0C | 0x0E | 0xEF => mbr_lbas[i] = le32(sec, p + 8),
             _ => {}
         }
     }
@@ -263,14 +116,17 @@ fn find_fat32(sd: &Sdmmc1, sec: &mut [u8; 512]) -> Result<Fat32, &'static str> {
     for &lba in &mbr_lbas {
         if lba != 0 {
             sd.read_sector(lba, sec)?;
-            if let Some(fs) = parse_bpb(sec, lba) { return Ok(fs); }
+            if let Some(fs) = parse_bpb(sec, lba) {
+                return Ok(fs);
+            }
         }
     }
     Err("no FAT32 partition")
 }
 
 fn eq_ci(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b.iter()).all(|(&x, &y)| x.to_ascii_uppercase() == y.to_ascii_uppercase())
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(&x, &y)| x.to_ascii_uppercase() == y.to_ascii_uppercase())
 }
 
 fn match_sfn(raw: &[u8], target: &[u8]) -> bool {
@@ -296,7 +152,13 @@ impl Fat32 {
     fn next_cluster(&self, sd: &Sdmmc1, sec: &mut [u8; 512], c: u32) -> Result<Option<u32>, &'static str> {
         sd.read_sector(self.fat_lba + (c >> 7), sec)?;
         let val = le32(sec, ((c & 0x7F) as usize) * 4) & 0x0FFF_FFFF;
-        if val >= 0x0FFF_FFF8 { Ok(None) } else if val < 2 || val == 0x0FFF_FFF7 { Err("corrupt FAT32 chain") } else { Ok(Some(val)) }
+        if val >= 0x0FFF_FFF8 {
+            Ok(None)
+        } else if val < 2 || val == 0x0FFF_FFF7 {
+            Err("corrupt FAT32 chain")
+        } else {
+            Ok(Some(val))
+        }
     }
 
     fn find_in_dir(&self, sd: &Sdmmc1, sec: &mut [u8; 512], dir: u32, name: &[u8]) -> Result<DirHit, &'static str> {

@@ -1,3 +1,6 @@
+//! Tegra210 SDHCI v3 / SDMMC register map, bitmasks, slot descriptors, and zero-`dyn` bus trait.
+
+use kernel_driver_kit::mmio::MmioRegion;
 
 /// Tegra210 physical MMIO base addresses for Switch 1 SDMMC slots.
 pub const TEGRA_SDMMC1_MMIO_BASE: u64 = 0x700B_0000;
@@ -11,14 +14,19 @@ pub const SDHCI_ARGUMENT: u64 = 0x08;
 pub const SDHCI_TRANSFER_MODE: u64 = 0x0C;
 pub const SDHCI_COMMAND: u64 = 0x0E;
 pub const SDHCI_RESPONSE0: u64 = 0x10;
+pub const SDHCI_RESPONSE1: u64 = 0x14;
+pub const SDHCI_RESPONSE2: u64 = 0x18;
+pub const SDHCI_RESPONSE3: u64 = 0x1C;
 pub const SDHCI_BUFFER_DATA: u64 = 0x20;
 pub const SDHCI_PRESENT_STATE: u64 = 0x24;
 pub const SDHCI_HOST_CTRL: u64 = 0x28;
 pub const SDHCI_PWR_CTRL: u64 = 0x29;
 pub const SDHCI_CLK_CTRL: u64 = 0x2C;
+pub const SDHCI_TIMEOUT_CTRL: u64 = 0x2E;
 pub const SDHCI_SW_RESET: u64 = 0x2F;
 pub const SDHCI_INT_STATUS: u64 = 0x30;
 pub const SDHCI_INT_ENABLE: u64 = 0x34;
+pub const SDHCI_INT_SIG_ENABLE: u64 = 0x38;
 pub const SDHCI_CAPABILITIES: u64 = 0x40;
 
 /// SDHCI Transfer Mode register (`0x0C`) bitmasks.
@@ -30,16 +38,24 @@ pub const SDHCI_TRNS_MULTI: u16 = 1 << 5;
 
 /// SDHCI Command register (`0x0E`) lower-byte flags.
 pub const SDHCI_CMD_RESP_NONE: u16 = 0x00;
+pub const SDHCI_CMD_RESP_136: u16 = 0x01;
 pub const SDHCI_CMD_RESP_48: u16 = 0x02;
 pub const SDHCI_CMD_RESP_48_BUSY: u16 = 0x03;
 pub const SDHCI_CMD_CRC: u16 = 1 << 3;
 pub const SDHCI_CMD_INDEX: u16 = 1 << 4;
 pub const SDHCI_CMD_DATA: u16 = 1 << 5;
 
-/// SDHCI Host Control (`0x28`) & Clock Control (`0x2C`) bitmasks.
+/// SDHCI Host Control (`0x28`), Power (`0x29`), Reset (`0x2F`) & Clock (`0x2C`) bitmasks.
 pub const SDHCI_HOST_4BIT: u8 = 1 << 1;
 pub const SDHCI_HOST_HIGH_SPEED: u8 = 1 << 2;
 pub const SDHCI_HOST_8BIT: u8 = 1 << 5;
+
+pub const SDHCI_PWR_ON: u8 = 1 << 0;
+pub const SDHCI_PWR_3V3: u8 = (0x07 << 1) | SDHCI_PWR_ON;
+
+pub const SDHCI_RESET_ALL: u8 = 1 << 0;
+pub const SDHCI_RESET_CMD: u8 = 1 << 1;
+pub const SDHCI_RESET_DAT: u8 = 1 << 2;
 
 pub const SDHCI_CLK_INT_EN: u16 = 1 << 0;
 pub const SDHCI_CLK_INT_STABLE: u16 = 1 << 1;
@@ -53,19 +69,31 @@ pub const SDHCI_PRESENT_CARD_INSERTED: u32 = 1 << 16;
 pub const SDHCI_INT_CMD_COMPLETE: u32 = 1 << 0;
 pub const SDHCI_INT_XFER_COMPLETE: u32 = 1 << 1;
 pub const SDHCI_INT_DMA_INT: u32 = 1 << 3;
+pub const SDHCI_INT_BWR: u32 = 1 << 4;
+pub const SDHCI_INT_BRR: u32 = 1 << 5;
 pub const SDHCI_INT_ERROR: u32 = 1 << 15;
+pub const SDHCI_INT_ERR_MASK: u32 = 0xFFFF_8000;
 
-/// Standard SD / eMMC block command opcodes.
+/// Standard SD / eMMC command opcodes.
+pub const CMD0_GO_IDLE_STATE: u8 = 0;
+pub const CMD2_ALL_SEND_CID: u8 = 2;
+pub const CMD3_SEND_RELATIVE_ADDR: u8 = 3;
+pub const CMD6_SET_BUS_WIDTH: u8 = 6;
+pub const CMD7_SELECT_CARD: u8 = 7;
+pub const CMD8_SEND_IF_COND: u8 = 8;
 pub const CMD12_STOP_TRANSMISSION: u8 = 12;
+pub const CMD16_SET_BLOCKLEN: u8 = 16;
 pub const CMD17_READ_SINGLE: u8 = 17;
 pub const CMD18_READ_MULTI: u8 = 18;
 pub const CMD24_WRITE_SINGLE: u8 = 24;
 pub const CMD25_WRITE_MULTI: u8 = 25;
+pub const CMD41_SD_SEND_OP_COND: u8 = 41;
+pub const CMD55_APP_CMD: u8 = 55;
 
 /// Standard SD / eMMC block size (512 bytes).
 pub const SDMMC_SECTOR_SIZE: u32 = 512;
 
-/// Number of 512-byte sectors cached in detached RAM-backed test mode (8 KiB total).
+/// Number of 512-byte sectors cached in detached RAM-backed test/fallback mode (8 KiB total).
 pub(super) const SDMMC_RAM_CACHE_SLOTS: usize = 16;
 
 /// Encodes an SDHCI `SDHCI_COMMAND (0x0E)` 16-bit register word from opcode + response/data flags.
@@ -111,6 +139,77 @@ impl TegraSdmmcSlot {
     }
 }
 
+/// Zero-`dyn` register transport trait for SDHCI v3 controllers.
+pub trait SdhciBus {
+    fn is_attached(&self) -> bool;
+    fn read8(&mut self, offset: u64) -> u8;
+    fn write8(&mut self, offset: u64, val: u8);
+    fn read16(&mut self, offset: u64) -> u16;
+    fn write16(&mut self, offset: u64, val: u16);
+    fn read32(&mut self, offset: u64) -> u32;
+    fn write32(&mut self, offset: u64, val: u32);
+}
+
+/// Production MMIO SDHCI bus wrapping `Option<MmioRegion>` (live silicon or `None` detached).
+#[derive(Debug, Clone, Copy)]
+pub struct MmioSdhciBus {
+    regs: Option<MmioRegion>,
+}
+
+impl MmioSdhciBus {
+    pub const fn new(mmio_base: Option<u64>) -> Self {
+        Self {
+            regs: match mmio_base {
+                Some(v) => Some(MmioRegion::new(v)),
+                None => None,
+            },
+        }
+    }
+}
+
+impl SdhciBus for MmioSdhciBus {
+    #[inline]
+    fn is_attached(&self) -> bool {
+        self.regs.is_some()
+    }
+
+    #[inline]
+    fn read8(&mut self, offset: u64) -> u8 {
+        self.regs.map_or(0, |r| r.read8(offset))
+    }
+
+    #[inline]
+    fn write8(&mut self, offset: u64, val: u8) {
+        if let Some(r) = self.regs {
+            r.write8(offset, val);
+        }
+    }
+
+    #[inline]
+    fn read16(&mut self, offset: u64) -> u16 {
+        self.regs.map_or(0, |r| r.read16(offset))
+    }
+
+    #[inline]
+    fn write16(&mut self, offset: u64, val: u16) {
+        if let Some(r) = self.regs {
+            r.write16(offset, val);
+        }
+    }
+
+    #[inline]
+    fn read32(&mut self, offset: u64) -> u32 {
+        self.regs.map_or(0, |r| r.read32(offset))
+    }
+
+    #[inline]
+    fn write32(&mut self, offset: u64, val: u32) {
+        if let Some(r) = self.regs {
+            r.write32(offset, val);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SdmmcRamSlot {
     pub(super) lba: Option<u64>,
@@ -125,4 +224,3 @@ impl SdmmcRamSlot {
         }
     }
 }
-

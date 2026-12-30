@@ -5,7 +5,7 @@ pub mod display_cam;
 pub mod net_hid_sec;
 pub mod storage;
 
-use forge_manifest::MachineManifest;
+use forge_manifest::{ArchKind, MachineManifest};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
@@ -49,16 +49,19 @@ impl<E: DriverEmitter> CodegenPipeline<E> {
 /// Convenience alias for the full static-dispatch DinoForgeOS emitter pipeline.
 pub type EmitterPipeline = CodegenPipeline<
     EmitterChain<
-        SerialConsoleEmitter,
+        IrqChipEmitter,
         EmitterChain<
-            display_cam::DisplayCamEmitter,
+            SerialConsoleEmitter,
             EmitterChain<
-                storage::StorageEmitter,
+                display_cam::DisplayCamEmitter,
                 EmitterChain<
-                    net_hid_sec::NetHidSecEmitter,
+                    storage::StorageEmitter,
                     EmitterChain<
-                        accel::AccelEmitter,
-                        EmitterChain<audio_power::AudioPowerEmitter, EndEmitter>,
+                        net_hid_sec::NetHidSecEmitter,
+                        EmitterChain<
+                            accel::AccelEmitter,
+                            EmitterChain<audio_power::AudioPowerEmitter, EndEmitter>,
+                        >,
                     >,
                 >,
             >,
@@ -164,7 +167,23 @@ pub(crate) fn format_opt_u32(v: Option<u32>) -> String {
     }
 }
 
-/// Emits early UART console drivers (`serial-uart` NS16550 MMIO/PortIO and ARM `pl011-uart`).
+/// Emits platform interrupt controller and PSCI conduit configuration preludes
+/// (e.g., ARM64 GICv2 MMIO bases + PSCI `smc #0` for Tegra X1 / Nintendo Switch 1).
+pub struct IrqChipEmitter;
+
+impl DriverEmitter for IrqChipEmitter {
+    fn emit(manifest: &MachineManifest, _repo_root: &Path, plan: &mut MachineEmitPlan) {
+        if manifest.machine.arch == ArchKind::Aarch64 && manifest.cpu.irq_chip == "gicv2" {
+            plan.init_preludes.push(
+                "kernel_arch_aarch64::gic::configure_gicv2(0x5004_1000, 0x5004_2000);".into(),
+            );
+            plan.init_preludes
+                .push("kernel_arch_aarch64::smp::set_psci_use_smc(true);".into());
+        }
+    }
+}
+
+/// Emits early UART console drivers (`serial-uart` NS16550 MMIO/MMIO32/PortIO and ARM `pl011-uart`).
 pub struct SerialConsoleEmitter;
 
 impl DriverEmitter for SerialConsoleEmitter {
@@ -172,7 +191,15 @@ impl DriverEmitter for SerialConsoleEmitter {
         if let Some(serial_drv) = manifest.fixed_driver("serial-uart") {
             plan.add_dep("drv-serial-uart", repo_root.join("drivers/input/serial-uart"));
             let serial_base = serial_drv.base.unwrap_or(0x3f8);
-            if serial_drv.bus == "mmio" {
+            if serial_drv.bus == "mmio32" {
+                plan.struct_fields.push(
+                    "pub serial0: drv_serial_uart::Ns16550Uart<drv_serial_uart::MmioBus32Stride4>,"
+                        .into(),
+                );
+                plan.init_preludes.push(format!(
+                    "let serial0 = drv_serial_uart::new_mmio32_preinit(boot_info.hhdm_offset + 0x{serial_base:x});"
+                ));
+            } else if serial_drv.bus == "mmio" {
                 plan.struct_fields
                     .push("pub serial0: drv_serial_uart::Ns16550Uart<kernel_hal::MmioBus8>,".into());
                 plan.init_preludes.push(format!(

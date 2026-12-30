@@ -262,6 +262,10 @@ where
         );
     }
 
+    if mounted_fs.is_none() && devices.boot_block_mut().is_some() {
+        mounted_fs = mount_and_unpack_dinofs::<A, P>(boot_info, devices, provisioned_vol_key);
+    }
+
     {
         let mut st = SYSCALL_STATE.lock();
         st.amd_gpu_hw = bound.amd_gpu.take();

@@ -403,7 +403,7 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
         fs::read_to_string(sw1_gen.generated_include_dir.join("dinoforge/devices.hpp")).unwrap();
 
     for dep in [
-        "drv-pl011-uart",
+        "drv-serial-uart",
         "drv-uefi-gop",
         "drv-tegra-gm20b",
         "drv-display-universal",
@@ -416,6 +416,9 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
         assert!(cargo.contains(dep), "nintendo-switch-1 missing dep {dep}");
     }
 
+    assert!(lib_rs.contains("drv_serial_uart::new_mmio32_preinit(boot_info.hhdm_offset + 0x70006000)"));
+    assert!(lib_rs.contains("kernel_arch_aarch64::gic::configure_gicv2(0x5004_1000, 0x5004_2000);"));
+    assert!(lib_rs.contains("kernel_arch_aarch64::smp::set_psci_use_smc(true);"));
     assert!(lib_rs.contains("pub const HAS_TEGRA_GM20B: bool = true;"));
     assert!(lib_rs.contains("pub const HAS_TEGRA_SDMMC: bool = true;"));
     assert!(lib_rs.contains("pub const HAS_JOYCON_RAIL: bool = true;"));
@@ -440,11 +443,14 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
     assert!(lib_rs.contains("type BootBlock = drv_nvme::TegraSdmmcDevice<TargetDma>;"));
     assert!(lib_rs.contains("pub storage0: drv_nvme::TegraSdmmcDevice<TargetDma>,"));
     assert!(lib_rs.contains(
-        "drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, None, 62_914_560)"
+        "drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, Some(boot_info.hhdm_offset + 0x700b0000), 62_914_560)"
     ));
     assert!(lib_rs.contains("drv_wifi_universal::brcm_bcm4356_switch_descriptor()"));
     assert!(lib_rs.contains("pub joycon0: drv_touch_hid::JoyConRailDevice,"));
-    assert!(lib_rs.contains("drv_touch_hid::open_joycon_rail(None, None)"));
+    assert!(lib_rs.contains(
+        "drv_touch_hid::open_joycon_rail(Some(boot_info.hhdm_offset + 0x70006040), Some(boot_info.hhdm_offset + 0x70006200))"
+    ));
+    assert!(lib_rs.contains("pub touch0: drv_touch_hid::TouchEngine<drv_touch_hid::I2cHidTouchHw>,"));
     assert!(!lib_rs.contains("UniversalAudioDevice"));
     assert!(!lib_rs.contains("UniversalPowerDevice"));
     assert!(!lib_rs.contains("UniversalDisplayDevice"));

@@ -24,13 +24,14 @@ SECTIONS
         *(.rodata .rodata.*)
     } :rodata
 
-    . = ALIGN(4K);
-    .data ALIGN(4K) :
+    . = ALIGN(16K);
+    .data ALIGN(16K) :
     {
         *(.data .data.*)
     } :data
 
-    .bss ALIGN(4K) :
+    . = ALIGN(16K);
+    .bss ALIGN(16K) :
     {
         *(.bss .bss.*)
         *(COMMON)

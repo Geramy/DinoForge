@@ -22,6 +22,14 @@ SECTIONS
         KEEP(*(.text.entry))
     }
 
+    . = ALIGN(2048);
+    __el3_monitor_start = .;
+    .text.el3_monitor : ALIGN(2048) {
+        KEEP(*(.text.el3_monitor))
+    }
+    . = ALIGN(8);
+    __el3_monitor_end = .;
+
     .text : ALIGN(16) {
         *(.text .text.*)
     }

@@ -48,6 +48,8 @@ SECTIONS
 
     _payload_end = .;
     _payload_size = _payload_end - _payload_start;
+    ASSERT(_payload_start >= 0x40010000, "BPMP Stage-0 iram_entry must be >= 0x40010000")
+    ASSERT(_payload_end <= 0x4003F000 - 4096, "BPMP Stage-0 payload encroaches on 4 KiB stack guard")
 
     .bss (NOLOAD) : ALIGN(4)
     {
@@ -57,6 +59,7 @@ SECTIONS
         . = ALIGN(4);
         _bss_end = .;
     } > IRAM
+    ASSERT(_bss_end <= 0x4003F000 - 4096, "BPMP Stage-0 BSS encroaches on 4 KiB stack guard")
 
     /DISCARD/ :
     {

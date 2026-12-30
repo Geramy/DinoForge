@@ -204,6 +204,11 @@ impl Max77620Pmic {
         Ok(self.state)
     }
 
+    /// Enables `MAX77620` `LDO2` at 3.3V (`0xF2`) for `SDMMC1` VDDIO bring-up.
+    pub fn enable_sdmmc1_ldo2_3v3(&mut self) -> Result<(), &'static str> {
+        self.set_sdmmc1_voltage_1v8(false)
+    }
+
     /// Switches `LDO2` (`SDMMC1` VDDIO) between 3.3V and 1.8V.
     pub fn set_sdmmc1_voltage_1v8(&mut self, use_1v8: bool) -> Result<(), &'static str> {
         if self.pmic_addr == 0 {

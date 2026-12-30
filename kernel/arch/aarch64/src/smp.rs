@@ -11,14 +11,29 @@ use kernel_hal::{PageTable as _, VirtAddr};
 /// ARM PSCI 64-bit `CPU_ON` function ID (DEN0022D).
 pub const PSCI_CPU_ON_64: u64 = 0xC400_0003;
 
-#[cfg(target_os = "none")]
-const PSCI_SUCCESS: i64 = 0;
-#[cfg(target_os = "none")]
-const PSCI_INVALID_PARAMETERS: i64 = -2;
-#[cfg(target_os = "none")]
-const PSCI_ALREADY_ON: i64 = -4;
-#[cfg(target_os = "none")]
-const PSCI_INVALID_ADDRESS: i64 = -9;
+/// ARM PSCI status codes (DEN0022D).
+pub const PSCI_SUCCESS: i64 = 0;
+pub const PSCI_NOT_SUPPORTED: i64 = -1;
+pub const PSCI_INVALID_PARAMETERS: i64 = -2;
+pub const PSCI_DENIED: i64 = -3;
+pub const PSCI_ALREADY_ON: i64 = -4;
+pub const PSCI_ON_PENDING: i64 = -5;
+pub const PSCI_INTERNAL_FAILURE: i64 = -6;
+pub const PSCI_INVALID_ADDRESS: i64 = -9;
+
+/// Decodes a raw PSCI return value (`x0`/`w0`) into `Result<(), HalError>`.
+#[inline]
+pub const fn decode_psci_status(raw: u64) -> Result<(), HalError> {
+    match (raw as i32) as i64 {
+        PSCI_SUCCESS => Ok(()),
+        PSCI_INVALID_PARAMETERS | PSCI_INVALID_ADDRESS => Err(HalError::InvalidAlignment),
+        PSCI_ALREADY_ON => Err(HalError::AlreadyMapped),
+        PSCI_NOT_SUPPORTED | PSCI_DENIED | PSCI_ON_PENDING | PSCI_INTERNAL_FAILURE => {
+            Err(HalError::Unsupported)
+        }
+        _ => Err(HalError::Unsupported),
+    }
+}
 
 /// Conduit selector: `false` = `hvc #0` (QEMU `virt` / EL2 hypervisor), `true` = `smc #0` (TF-A).
 static PSCI_USE_SMC: AtomicBool = AtomicBool::new(false);
@@ -160,16 +175,7 @@ pub extern "C" fn dinoforge_aarch64_ap_rust_entry(cpu_id: u64) -> ! {
     {
         let ttbr0 = BSP_TTBR0.load(Ordering::Acquire);
         unsafe {
-            asm!(
-                "dsb ish",
-                "msr ttbr0_el1, {}",
-                "isb",
-                "tlbi vmalle1is",
-                "dsb ish",
-                "isb",
-                in(reg) ttbr0,
-                options(nostack)
-            );
+            asm!("dsb ish; msr ttbr0_el1, {}; isb; tlbi vmalle1is; dsb ish; isb", in(reg) ttbr0, options(nostack));
         }
     }
     crate::arch::normalize_cpu_sysregs();
@@ -219,6 +225,12 @@ pub fn set_psci_use_smc(use_smc: bool) {
     PSCI_USE_SMC.store(use_smc, Ordering::Release);
 }
 
+/// Returns `true` when PSCI calls use `smc #0` instead of `hvc #0`.
+#[inline]
+pub fn is_psci_use_smc() -> bool {
+    PSCI_USE_SMC.load(Ordering::Acquire)
+}
+
 /// Invokes PSCI `CPU_ON` (`0xC400_0003`) via the configured HVC/SMC conduit.
 pub fn psci_cpu_on(target_mpidr: u64, entry_phys: u64, context_id: u64) -> Result<(), HalError> {
     if (entry_phys & 0x3) != 0 {
@@ -227,45 +239,29 @@ pub fn psci_cpu_on(target_mpidr: u64, entry_phys: u64, context_id: u64) -> Resul
 
     #[cfg(target_os = "none")]
     {
-        let ret: i64;
+        let raw_ret: u64;
         if PSCI_USE_SMC.load(Ordering::Acquire) {
             unsafe {
                 asm!(
                     "smc #0",
-                    inout("x0") PSCI_CPU_ON_64 => ret,
-                    inout("x1") target_mpidr => _,
-                    inout("x2") entry_phys => _,
-                    inout("x3") context_id => _,
-                    lateout("x4") _,
-                    lateout("x5") _,
-                    lateout("x6") _,
-                    lateout("x7") _,
-                    options(nomem, nostack)
+                    inout("x0") PSCI_CPU_ON_64 => raw_ret, inout("x1") target_mpidr => _,
+                    inout("x2") entry_phys => _, inout("x3") context_id => _,
+                    lateout("x4") _, lateout("x5") _, lateout("x6") _, lateout("x7") _,
+                    options(nostack)
                 );
             }
         } else {
             unsafe {
                 asm!(
                     "hvc #0",
-                    inout("x0") PSCI_CPU_ON_64 => ret,
-                    inout("x1") target_mpidr => _,
-                    inout("x2") entry_phys => _,
-                    inout("x3") context_id => _,
-                    lateout("x4") _,
-                    lateout("x5") _,
-                    lateout("x6") _,
-                    lateout("x7") _,
-                    options(nomem, nostack)
+                    inout("x0") PSCI_CPU_ON_64 => raw_ret, inout("x1") target_mpidr => _,
+                    inout("x2") entry_phys => _, inout("x3") context_id => _,
+                    lateout("x4") _, lateout("x5") _, lateout("x6") _, lateout("x7") _,
+                    options(nostack)
                 );
             }
         }
-
-        match ret {
-            PSCI_SUCCESS => Ok(()),
-            PSCI_INVALID_PARAMETERS | PSCI_INVALID_ADDRESS => Err(HalError::InvalidAlignment),
-            PSCI_ALREADY_ON => Err(HalError::AlreadyMapped),
-            _ => Err(HalError::Unsupported),
-        }
+        decode_psci_status(raw_ret)
     }
     #[cfg(not(target_os = "none"))]
     {
@@ -303,6 +299,9 @@ pub fn start_secondary_core_ps<const PAGE_SIZE_BYTES: usize>(
 
         let entry_va = dinoforge_aarch64_ap_entry as *const () as usize as u64;
         let real_entry_phys = va_to_pa(entry_va);
+        if real_entry_phys >= HHDM_OFFSET || (real_entry_phys & 0x3) != 0 {
+            return Err(HalError::NotMapped);
+        }
 
         let idx = (core_id.0 as usize).min(MAX_CPUS - 1);
         let stack_top = unsafe { (&raw const AP_STACKS[idx].0) as usize as u64 + 32768 };

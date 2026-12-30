@@ -1,33 +1,34 @@
 //! Nintendo Switch 1 (`T210` / `T210B01`) Tegra SDMMC / SDHCI v3 CRTP Leaf Driver
 //! (`TegraSdmmcHw`, `BlockEngine<TegraSdmmcHw, D>`).
 //!
-//! Drives both Switch 1 block storage controllers using the shared `BlockEngine<H, D>` core:
-//! - **`TegraSdmmcSlot::MicroSd1`** (`0x700B_0000`) — external microSDXC card slot (4-bit UHS-I)
-//! - **`TegraSdmmcSlot::Emmc4`** (`0x700B_0600`) — onboard 32 GiB / 64 GiB eMMC 5.1 (8-bit HS400)
-//!
-//! Supports real volatile SDHCI v3 MMIO command & DMA programming when `mmio_base` is `Some(virt)`
-//! as well as a safe detached RAM-backed test mode when `mmio_base` is `None`.
-//!
 //! Pure `#![no_std]`, zero `alloc`, zero `dyn`, zero `#[cfg(target_arch)]`.
 
-
+mod block;
+mod init;
+mod io;
 mod regs;
+pub use block::*;
 pub use regs::*;
 
-use core::sync::atomic::{Ordering, fence};
-use kernel_driver_kit::block_crtp::{BlockEngine, BlockHw};
-use kernel_driver_kit::mmio::MmioRegion;
+use crate::rootfs_backing::{RootfsBacking, RootfsBackingKind, resolve_rootfs_backing};
+use kernel_driver_kit::block_crtp::BlockEngine;
 use kernel_driver_kit::{DriverKind, DriverMeta};
-use kernel_hal::{DmaCoherency, HalError, VirtAddr};
+use kernel_hal::HalError;
 
-/// Nintendo Switch 1 Tegra210 SDHCI v3 / SDMMC CRTP leaf (`impl BlockHw`).
-pub struct TegraSdmmcHw {
-    slot: TegraSdmmcSlot,
-    regs: Option<MmioRegion>,
-    total_blocks: u64,
-    dma_phys: u64,
-    dma_virt: u64,
-    initialized: bool,
+pub(super) const MAX_SDHCI_MULTI_SECTORS: u16 = 128;
+
+/// Generic CRTP Tegra210 SDHCI v3 / SDMMC leaf parameterized by zero-`dyn` register bus `B`.
+pub struct TegraSdmmcCore<B: SdhciBus> {
+    pub(super) slot: TegraSdmmcSlot,
+    pub(super) bus: B,
+    pub(super) total_blocks: u64,
+    pub(super) dma_phys: u64,
+    pub(super) dma_virt: u64,
+    pub(super) initialized: bool,
+    pub(super) live_card: bool,
+    pub(super) sdhc: bool,
+    pub(super) rca: u16,
+    pub(super) backing: RootfsBacking,
     last_cmd_opcode: u8,
     last_cmd_reg: u16,
     last_arg: u32,
@@ -39,27 +40,38 @@ pub struct TegraSdmmcHw {
     ram_next_evict: usize,
 }
 
+/// Production Nintendo Switch 1 Tegra210 SDMMC CRTP leaf (`impl BlockHw`).
+pub type TegraSdmmcHw = TegraSdmmcCore<MmioSdhciBus>;
+
 /// Concrete CRTP Tegra210 SDMMC block device engine.
 pub type TegraSdmmcDevice<D> = BlockEngine<TegraSdmmcHw, D>;
 
-impl DriverMeta for TegraSdmmcHw {
+impl<B: SdhciBus> DriverMeta for TegraSdmmcCore<B> {
     const NAME: &'static str = "tegra-sdmmc";
     const KIND: DriverKind = DriverKind::Storage;
 }
 
-impl TegraSdmmcHw {
+impl TegraSdmmcCore<MmioSdhciBus> {
     /// Creates a Tegra210 SDMMC leaf driver bound to `slot` and an optional mapped `mmio_base`.
     pub const fn new(slot: TegraSdmmcSlot, mmio_base: Option<u64>, total_blocks: u64) -> Self {
+        Self::with_bus(slot, MmioSdhciBus::new(mmio_base), total_blocks)
+    }
+}
+
+impl<B: SdhciBus> TegraSdmmcCore<B> {
+    /// Creates a Tegra210 SDMMC leaf bound to any zero-`dyn` [`SdhciBus`] transport.
+    pub const fn with_bus(slot: TegraSdmmcSlot, bus: B, total_blocks: u64) -> Self {
         Self {
             slot,
-            regs: match mmio_base {
-                Some(v) => Some(MmioRegion::new(v)),
-                None => None,
-            },
+            bus,
             total_blocks,
             dma_phys: 0,
             dma_virt: 0,
             initialized: false,
+            live_card: false,
+            sdhc: true,
+            rca: 0,
+            backing: RootfsBacking::unprobed(total_blocks),
             last_cmd_opcode: 0,
             last_cmd_reg: 0,
             last_arg: 0,
@@ -76,12 +88,32 @@ impl TegraSdmmcHw {
         self.slot
     }
 
-    pub const fn is_mmio_attached(&self) -> bool {
-        self.regs.is_some()
+    pub fn is_mmio_attached(&self) -> bool {
+        self.bus.is_attached()
     }
 
     pub const fn is_initialized(&self) -> bool {
         self.initialized
+    }
+
+    pub const fn is_live_card(&self) -> bool {
+        self.live_card
+    }
+
+    pub const fn backing_kind(&self) -> RootfsBackingKind {
+        self.backing.kind()
+    }
+
+    pub const fn backing(&self) -> &RootfsBacking {
+        &self.backing
+    }
+
+    pub fn bus(&self) -> &B {
+        &self.bus
+    }
+
+    pub fn bus_mut(&mut self) -> &mut B {
+        &mut self.bus
     }
 
     pub const fn last_cmd_opcode(&self) -> u8 {
@@ -118,70 +150,15 @@ impl TegraSdmmcHw {
         self.dma_virt = virt;
     }
 
-    /// Initializes the SDHCI v3 controller registers (clock enable, bus width, 512B block size,
-    /// interrupt mask). Safe to call in both detached and live MMIO modes.
-    pub fn init_controller(&mut self) -> Result<(), HalError> {
-        if let Some(regs) = self.regs {
-            // Enable internal + SD card clock
-            regs.write16(SDHCI_CLK_CTRL, SDHCI_CLK_INT_EN | SDHCI_CLK_CARD_EN);
-            // Configure 4-bit (microSD) or 8-bit (eMMC4) High-Speed host control
-            let host_ctrl = match self.slot {
-                TegraSdmmcSlot::MicroSd1 => SDHCI_HOST_4BIT | SDHCI_HOST_HIGH_SPEED,
-                TegraSdmmcSlot::Emmc4 => SDHCI_HOST_8BIT | SDHCI_HOST_HIGH_SPEED,
-            };
-            regs.write8(SDHCI_HOST_CTRL, host_ctrl);
-            // Default 512-byte block size with 4 KiB SDMA boundary (bits [14:12] = 0)
-            regs.write16(SDHCI_BLK_SIZE, SDMMC_SECTOR_SIZE as u16);
-            // Enable command/transfer/DMA completion status bits
-            regs.write32(
-                SDHCI_INT_ENABLE,
-                SDHCI_INT_CMD_COMPLETE | SDHCI_INT_XFER_COMPLETE | SDHCI_INT_DMA_INT,
-            );
-            fence(Ordering::SeqCst);
-        }
-        self.initialized = true;
-        Ok(())
-    }
-
-    /// Programs an SDHCI v3 command (with optional SDMA address, block count, and transfer mode)
-    /// into the controller registers.
-    fn issue_command(
+    pub(super) fn record_cmd(
         &mut self,
         opcode: u8,
-        cmd_flags: u16,
+        cmd_reg: u16,
         arg: u32,
         transfer_mode: u16,
         block_count: u16,
-        dma_addr: u32,
-    ) -> Result<u32, HalError> {
-        let cmd_reg = sdhci_make_cmd(opcode, cmd_flags);
-        let mut resp0 = 0u32;
-
-        if let Some(regs) = self.regs {
-            if (transfer_mode & SDHCI_TRNS_DMA) != 0 {
-                regs.write32(SDHCI_DMA_ADDR, dma_addr);
-            }
-            if block_count > 0 {
-                regs.write16(SDHCI_BLK_SIZE, SDMMC_SECTOR_SIZE as u16);
-                regs.write16(SDHCI_BLK_COUNT, block_count);
-            }
-            regs.write32(SDHCI_ARGUMENT, arg);
-            regs.write16(SDHCI_TRANSFER_MODE, transfer_mode);
-            fence(Ordering::Release);
-            regs.write16(SDHCI_COMMAND, cmd_reg);
-            fence(Ordering::SeqCst);
-
-            resp0 = regs.read32(SDHCI_RESPONSE0);
-            // Acknowledge any status bits set in INT_STATUS
-            let status = regs.read32(SDHCI_INT_STATUS);
-            if (status & SDHCI_INT_ERROR) != 0 {
-                return Err(HalError::Unsupported);
-            }
-            if status != 0 {
-                regs.write32(SDHCI_INT_STATUS, status);
-            }
-        }
-
+        resp0: u32,
+    ) {
         self.last_cmd_opcode = opcode;
         self.last_cmd_reg = cmd_reg;
         self.last_arg = arg;
@@ -189,30 +166,120 @@ impl TegraSdmmcHw {
         self.last_block_count = block_count;
         self.last_response0 = resp0;
         self.commands_issued = self.commands_issued.saturating_add(1);
-        Ok(resp0)
     }
 
-    /// Issues `CMD12` (`STOP_TRANSMISSION`) after a multi-block transfer (`CMD18` / `CMD25`).
-    pub fn stop_transmission(&mut self) -> Result<u32, HalError> {
-        self.issue_command(
-            CMD12_STOP_TRANSMISSION,
-            SDHCI_CMD_RESP_48_BUSY | SDHCI_CMD_CRC | SDHCI_CMD_INDEX,
-            0,
-            0,
-            0,
-            0,
-        )
+    /// Resolves the physical media layout (Raw DinoFS, MBR/GPT Partition 2, FAT32-hosted
+    /// `/EFI/DINOFORGE/ROOTFS.IMG`, or protective `DetachedRam` fallback).
+    pub fn probe_rootfs_backing(&mut self) -> RootfsBackingKind {
+        if !self.live_card {
+            if self.backing.kind() == RootfsBackingKind::Unprobed {
+                self.backing = RootfsBacking::raw(self.total_blocks);
+            }
+            return self.backing.kind();
+        }
+        let total = self.total_blocks;
+        let resolved = resolve_rootfs_backing(total, |phys_lba, out| {
+            self.read_raw_blocks_live(phys_lba, 1, out)
+        });
+        self.backing = resolved;
+        self.backing.kind()
     }
 
-    /// Multi-block read using `CMD17` (1 block) or `CMD18` + `CMD12` (`count > 1`).
+    fn ensure_probed(&mut self) {
+        if self.backing.kind() == RootfsBackingKind::Unprobed {
+            let _ = self.probe_rootfs_backing();
+        }
+    }
+
+    /// Multi-block logical read using `CMD17` (1 block) or `CMD18` + `CMD12` (`count > 1`),
+    /// translated through the resolved [`RootfsBacking`].
     pub fn read_blocks(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), HalError> {
+        self.ensure_probed();
         let ssz = SDMMC_SECTOR_SIZE as usize;
         let total = ssz
             .checked_mul(count as usize)
             .ok_or(HalError::InvalidAlignment)?;
-        if count == 0 || buf.len() < total || lba.saturating_add(count as u64) > self.total_blocks {
+        if count == 0
+            || buf.len() < total
+            || lba.saturating_add(count as u64) > self.backing.total_sectors()
+        {
             return Err(HalError::InvalidAlignment);
         }
+
+        if self.backing.kind() == RootfsBackingKind::DetachedRam {
+            for i in 0..(count as usize) {
+                self.read_ram_slot(lba + i as u64, &mut buf[i * ssz..(i + 1) * ssz]);
+            }
+            return Ok(());
+        }
+        if !self.live_card {
+            return self.read_blocks_passive(lba, count, buf);
+        }
+
+        let mut remaining = count as u64;
+        let mut cur_logical = lba;
+        let mut byte_off = 0usize;
+        while remaining > 0 {
+            let (phys_lba, avail) = self
+                .backing
+                .translate(cur_logical)
+                .ok_or(HalError::InvalidAlignment)?;
+            let chunk = remaining.min(avail).min(MAX_SDHCI_MULTI_SECTORS as u64) as u16;
+            let bytes = (chunk as usize) * ssz;
+            self.read_raw_blocks_live(phys_lba, chunk, &mut buf[byte_off..byte_off + bytes])?;
+            cur_logical += chunk as u64;
+            remaining -= chunk as u64;
+            byte_off += bytes;
+        }
+        Ok(())
+    }
+
+    /// Multi-block logical write using `CMD24` (1 block) or `CMD25` + `CMD12` (`count > 1`),
+    /// translated through the resolved [`RootfsBacking`]. Never touches physical media in
+    /// `DetachedRam` protective fallback mode.
+    pub fn write_blocks(&mut self, lba: u64, count: u16, buf: &[u8]) -> Result<(), HalError> {
+        self.ensure_probed();
+        let ssz = SDMMC_SECTOR_SIZE as usize;
+        let total = ssz
+            .checked_mul(count as usize)
+            .ok_or(HalError::InvalidAlignment)?;
+        if count == 0
+            || buf.len() < total
+            || lba.saturating_add(count as u64) > self.backing.total_sectors()
+        {
+            return Err(HalError::InvalidAlignment);
+        }
+
+        if self.backing.kind() == RootfsBackingKind::DetachedRam {
+            for i in 0..(count as usize) {
+                self.write_ram_slot(lba + i as u64, &buf[i * ssz..(i + 1) * ssz]);
+            }
+            return Ok(());
+        }
+        if !self.live_card {
+            return self.write_blocks_passive(lba, count, buf);
+        }
+
+        let mut remaining = count as u64;
+        let mut cur_logical = lba;
+        let mut byte_off = 0usize;
+        while remaining > 0 {
+            let (phys_lba, avail) = self
+                .backing
+                .translate(cur_logical)
+                .ok_or(HalError::InvalidAlignment)?;
+            let chunk = remaining.min(avail).min(MAX_SDHCI_MULTI_SECTORS as u64) as u16;
+            let bytes = (chunk as usize) * ssz;
+            self.write_raw_blocks_live(phys_lba, chunk, &buf[byte_off..byte_off + bytes])?;
+            cur_logical += chunk as u64;
+            remaining -= chunk as u64;
+            byte_off += bytes;
+        }
+        Ok(())
+    }
+
+    fn read_blocks_passive(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> Result<(), HalError> {
+        let ssz = SDMMC_SECTOR_SIZE as usize;
         let arg = u32::try_from(lba).map_err(|_| HalError::InvalidAlignment)?;
         let (opcode, trns) = if count == 1 {
             (CMD17_READ_SINGLE, SDHCI_TRNS_DMA | SDHCI_TRNS_READ)
@@ -222,7 +289,7 @@ impl TegraSdmmcHw {
                 SDHCI_TRNS_DMA | SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_MULTI | SDHCI_TRNS_READ,
             )
         };
-        self.issue_command(
+        self.issue_passive_command(
             opcode,
             SDHCI_CMD_RESP_48 | SDHCI_CMD_CRC | SDHCI_CMD_INDEX | SDHCI_CMD_DATA,
             arg,
@@ -240,22 +307,14 @@ impl TegraSdmmcHw {
             }
         } else {
             for i in 0..(count as usize) {
-                let dst = &mut buf[i * ssz..(i + 1) * ssz];
-                self.read_ram_slot(lba + i as u64, dst);
+                self.read_ram_slot(lba + i as u64, &mut buf[i * ssz..(i + 1) * ssz]);
             }
         }
         Ok(())
     }
 
-    /// Multi-block write using `CMD24` (1 block) or `CMD25` + `CMD12` (`count > 1`).
-    pub fn write_blocks(&mut self, lba: u64, count: u16, buf: &[u8]) -> Result<(), HalError> {
+    fn write_blocks_passive(&mut self, lba: u64, count: u16, buf: &[u8]) -> Result<(), HalError> {
         let ssz = SDMMC_SECTOR_SIZE as usize;
-        let total = ssz
-            .checked_mul(count as usize)
-            .ok_or(HalError::InvalidAlignment)?;
-        if count == 0 || buf.len() < total || lba.saturating_add(count as u64) > self.total_blocks {
-            return Err(HalError::InvalidAlignment);
-        }
         let arg = u32::try_from(lba).map_err(|_| HalError::InvalidAlignment)?;
 
         if self.dma_virt != 0 && count == 1 {
@@ -264,8 +323,7 @@ impl TegraSdmmcHw {
             }
         } else {
             for i in 0..(count as usize) {
-                let src = &buf[i * ssz..(i + 1) * ssz];
-                self.write_ram_slot(lba + i as u64, src);
+                self.write_ram_slot(lba + i as u64, &buf[i * ssz..(i + 1) * ssz]);
             }
         }
 
@@ -277,7 +335,7 @@ impl TegraSdmmcHw {
                 SDHCI_TRNS_DMA | SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_MULTI,
             )
         };
-        self.issue_command(
+        self.issue_passive_command(
             opcode,
             SDHCI_CMD_RESP_48 | SDHCI_CMD_CRC | SDHCI_CMD_INDEX | SDHCI_CMD_DATA,
             arg,
@@ -302,6 +360,16 @@ impl TegraSdmmcHw {
     }
 
     fn write_ram_slot(&mut self, lba: u64, data: &[u8]) {
+        // Sparse zero-sector optimization: empty/zero metadata sectors do not consume cache slots.
+        if data.iter().all(|&b| b == 0) {
+            for slot in &mut self.ram_cache {
+                if slot.lba == Some(lba) {
+                    slot.lba = None;
+                    return;
+                }
+            }
+            return;
+        }
         for slot in &mut self.ram_cache {
             if slot.lba == Some(lba) {
                 slot.data.copy_from_slice(data);
@@ -320,74 +388,4 @@ impl TegraSdmmcHw {
         self.ram_cache[idx].lba = Some(lba);
         self.ram_cache[idx].data.copy_from_slice(data);
     }
-}
-
-impl BlockHw for TegraSdmmcHw {
-    fn hw_sector_size(&self) -> u32 {
-        SDMMC_SECTOR_SIZE
-    }
-
-    fn hw_sector_count(&self) -> u64 {
-        self.total_blocks
-    }
-
-    fn hw_dma_buf_virt(&self) -> Option<VirtAddr> {
-        if self.dma_virt != 0 {
-            Some(VirtAddr::new(self.dma_virt))
-        } else {
-            None
-        }
-    }
-
-    fn hw_read_sector(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), HalError> {
-        self.read_blocks(lba, 1, buf)
-    }
-
-    fn hw_write_sector(&mut self, lba: u64, buf: &[u8]) -> Result<(), HalError> {
-        self.write_blocks(lba, 1, buf)
-    }
-
-    fn hw_read_sector_with_dma<D: DmaCoherency>(
-        &mut self,
-        lba: u64,
-        buf: &mut [u8],
-    ) -> Result<(), HalError> {
-        let ssz = SDMMC_SECTOR_SIZE as usize;
-        if let Some(va) = self.hw_dma_buf_virt() {
-            D::invalidate_from_device(va, ssz);
-        }
-        self.hw_read_sector(lba, buf)?;
-        if let Some(va) = self.hw_dma_buf_virt() {
-            D::invalidate_from_device(va, ssz);
-        }
-        Ok(())
-    }
-
-    fn hw_write_sector_with_dma<D: DmaCoherency>(
-        &mut self,
-        lba: u64,
-        buf: &[u8],
-    ) -> Result<(), HalError> {
-        let ssz = SDMMC_SECTOR_SIZE as usize;
-        if let Some(va) = self.hw_dma_buf_virt() {
-            D::clean_for_device(va, ssz);
-        }
-        self.hw_write_sector(lba, buf)
-    }
-
-    fn hw_flush(&mut self) -> Result<(), HalError> {
-        fence(Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-/// Instantiates and initializes a Tegra210 SDMMC `BlockEngine` for either `MicroSd1` or `Emmc4`.
-pub fn open_tegra_sdmmc<D: DmaCoherency>(
-    slot: TegraSdmmcSlot,
-    mmio_base: Option<u64>,
-    total_blocks: u64,
-) -> TegraSdmmcDevice<D> {
-    let mut hw = TegraSdmmcHw::new(slot, mmio_base, total_blocks);
-    let _ = hw.init_controller();
-    BlockEngine::new(hw)
 }

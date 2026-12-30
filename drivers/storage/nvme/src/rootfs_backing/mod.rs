@@ -1,0 +1,318 @@
+//! `#![no_std]`, zero-`alloc`, zero-`dyn` Rootfs Volume Resolver for Tegra SDMMC storage.
+//!
+//! Resolves the logical DinoFS backing volume on physical microSD / eMMC media without ever
+//! risking corruption of an MBR/GPT/FAT32 SD card:
+//! 1. Raw DinoFS volume at physical LBA 0 (superblock at LBA 8/9) -> `RootfsBackingKind::Raw`.
+//! 2. Dedicated MBR or GPT partition containing a DinoFS superblock -> `RootfsBackingKind::Partition`.
+//! 3. FAT32-hosted `/EFI/DINOFORGE/ROOTFS.IMG` on MBR/GPT Partition 1 (or raw FAT32 VBR) ->
+//!    coalesced contiguous cluster-chain extent table (`RootfsBackingKind::Fat32Image`).
+//! 4. Protective fallback: any MBR/GPT/FAT32 disk (`0x55AA`) that lacks both a DinoFS partition
+//!    and `/EFI/DINOFORGE/ROOTFS.IMG` maps to `RootfsBackingKind::DetachedRam` so `DinoFs::format`
+//!    can NEVER overwrite MBR sector 0 or destroy the user's FAT32 SD card.
+
+mod fat32;
+
+use kernel_hal::HalError;
+
+/// Maximum number of coalesced contiguous FAT32 extents tracked for `ROOTFS.IMG`.
+pub const MAX_ROOTFS_EXTENTS: usize = 256;
+
+pub(super) const SECTOR_SIZE: usize = 512;
+const DINOFS_MAGIC: [u8; 8] = *b"DINOFS01";
+const DINOFS_VERSION: u32 = 4;
+const DINOFS_BLOCK_SIZE: u32 = 4096;
+const DINOFS_SB_A_LBA: u64 = 8;
+const DINOFS_SB_B_LBA: u64 = 9;
+
+/// Contiguous logical-to-physical 512-byte sector extent inside a FAT32-hosted image file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootfsExtent {
+    pub logical_lba: u64,
+    pub phys_lba: u64,
+    pub sector_count: u64,
+}
+
+impl RootfsExtent {
+    pub const fn empty() -> Self {
+        Self {
+            logical_lba: 0,
+            phys_lba: 0,
+            sector_count: 0,
+        }
+    }
+}
+
+/// Active backing strategy resolved for a Tegra SDMMC block device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootfsBackingKind {
+    Unprobed,
+    Raw,
+    Partition,
+    Fat32Image,
+    DetachedRam,
+}
+
+/// Fixed-capacity logical-to-physical LBA translation table for `TegraSdmmcCore`.
+#[derive(Clone, Copy)]
+pub struct RootfsBacking {
+    pub(super) kind: RootfsBackingKind,
+    pub(super) lba_offset: u64,
+    pub(super) total_sectors: u64,
+    pub(super) extent_count: usize,
+    pub(super) extents: [RootfsExtent; MAX_ROOTFS_EXTENTS],
+}
+
+impl RootfsBacking {
+    pub const fn unprobed(total_sectors: u64) -> Self {
+        Self {
+            kind: RootfsBackingKind::Unprobed,
+            lba_offset: 0,
+            total_sectors,
+            extent_count: 0,
+            extents: [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS],
+        }
+    }
+
+    pub const fn raw(total_sectors: u64) -> Self {
+        Self {
+            kind: RootfsBackingKind::Raw,
+            lba_offset: 0,
+            total_sectors,
+            extent_count: 0,
+            extents: [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS],
+        }
+    }
+
+    pub const fn partition(lba_offset: u64, total_sectors: u64) -> Self {
+        Self {
+            kind: RootfsBackingKind::Partition,
+            lba_offset,
+            total_sectors,
+            extent_count: 0,
+            extents: [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS],
+        }
+    }
+
+    pub const fn detached_ram(total_sectors: u64) -> Self {
+        Self {
+            kind: RootfsBackingKind::DetachedRam,
+            lba_offset: 0,
+            total_sectors,
+            extent_count: 0,
+            extents: [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS],
+        }
+    }
+
+    pub const fn kind(&self) -> RootfsBackingKind {
+        self.kind
+    }
+
+    pub const fn lba_offset(&self) -> u64 {
+        self.lba_offset
+    }
+
+    pub const fn total_sectors(&self) -> u64 {
+        self.total_sectors
+    }
+
+    pub const fn extent_count(&self) -> usize {
+        self.extent_count
+    }
+
+    pub fn extents(&self) -> &[RootfsExtent] {
+        &self.extents[..self.extent_count]
+    }
+
+    /// Translates `logical_lba` to `(phys_lba, contiguous_sectors_available)`.
+    /// Returns `None` for `DetachedRam` or out-of-range LBAs.
+    pub fn translate(&self, logical_lba: u64) -> Option<(u64, u64)> {
+        if logical_lba >= self.total_sectors {
+            return None;
+        }
+        match self.kind {
+            RootfsBackingKind::Unprobed | RootfsBackingKind::Raw => {
+                Some((logical_lba, self.total_sectors - logical_lba))
+            }
+            RootfsBackingKind::Partition => Some((
+                self.lba_offset.checked_add(logical_lba)?,
+                self.total_sectors - logical_lba,
+            )),
+            RootfsBackingKind::Fat32Image => {
+                let slice = &self.extents[..self.extent_count];
+                let idx = slice.partition_point(|e| e.logical_lba + e.sector_count <= logical_lba);
+                let ext = slice.get(idx)?;
+                if logical_lba < ext.logical_lba {
+                    return None;
+                }
+                let delta = logical_lba - ext.logical_lba;
+                Some((ext.phys_lba.checked_add(delta)?, ext.sector_count - delta))
+            }
+            RootfsBackingKind::DetachedRam => None,
+        }
+    }
+}
+
+/// Probes raw SD/eMMC sectors to resolve the safest and most specific DinoFS backing volume.
+pub fn resolve_rootfs_backing<F>(total_device_sectors: u64, mut read_raw: F) -> RootfsBacking
+where
+    F: FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<(), HalError>,
+{
+    let mut sec0 = [0u8; SECTOR_SIZE];
+    if read_raw(0, &mut sec0).is_err() {
+        return RootfsBacking::detached_ram(total_device_sectors.max(2048));
+    }
+
+    if has_dinofs_at(0, Some(&sec0), &mut read_raw) {
+        return RootfsBacking::raw(total_device_sectors);
+    }
+
+    if sec0[510] != 0x55 || sec0[511] != 0xAA {
+        return RootfsBacking::raw(total_device_sectors);
+    }
+
+    let mut fat_candidates = [None::<u64>; 6];
+    let mut fat_cand_len = 0usize;
+
+    if sec0[446 + 4] == 0xEE {
+        if let Some(backing) =
+            probe_gpt_partitions(&mut read_raw, &mut fat_candidates, &mut fat_cand_len)
+        {
+            return backing;
+        }
+    } else {
+        for idx in [1usize, 2, 3, 0] {
+            let off = 446 + idx * 16;
+            let ptype = sec0[off + 4];
+            let first_lba = u32::from_le_bytes([
+                sec0[off + 8],
+                sec0[off + 9],
+                sec0[off + 10],
+                sec0[off + 11],
+            ]) as u64;
+            let count = u32::from_le_bytes([
+                sec0[off + 12],
+                sec0[off + 13],
+                sec0[off + 14],
+                sec0[off + 15],
+            ]) as u64;
+            if ptype != 0
+                && first_lba > 0
+                && count >= 16
+                && has_dinofs_at(first_lba, None, &mut read_raw)
+            {
+                return RootfsBacking::partition(first_lba, count);
+            }
+        }
+        for idx in 0..4usize {
+            let off = 446 + idx * 16;
+            let ptype = sec0[off + 4];
+            let first_lba = u32::from_le_bytes([
+                sec0[off + 8],
+                sec0[off + 9],
+                sec0[off + 10],
+                sec0[off + 11],
+            ]) as u64;
+            if ptype != 0
+                && first_lba > 0
+                && (idx == 0 || matches!(ptype, 0x0B | 0x0C | 0x0E | 0xEF))
+            {
+                push_unique(&mut fat_candidates, &mut fat_cand_len, first_lba);
+            }
+        }
+    }
+
+    push_unique(&mut fat_candidates, &mut fat_cand_len, 0);
+
+    for cand in fat_candidates[..fat_cand_len].iter().flatten() {
+        if let Some(backing) = fat32::probe_fat32_rootfs_image(*cand, &mut read_raw) {
+            return backing;
+        }
+    }
+
+    // Safety guarantee: NEVER overwrite an MBR/GPT/FAT32 SD card with DinoFs::format().
+    RootfsBacking::detached_ram(total_device_sectors.max(2048))
+}
+
+fn push_unique(arr: &mut [Option<u64>], len: &mut usize, val: u64) {
+    if *len >= arr.len() || arr[..*len].iter().any(|v| *v == Some(val)) {
+        return;
+    }
+    arr[*len] = Some(val);
+    *len += 1;
+}
+
+fn is_dinofs_superblock(sec: &[u8; SECTOR_SIZE]) -> bool {
+    sec[0..8] == DINOFS_MAGIC
+        && u32::from_le_bytes([sec[8], sec[9], sec[10], sec[11]]) == DINOFS_VERSION
+        && u32::from_le_bytes([sec[12], sec[13], sec[14], sec[15]]) == DINOFS_BLOCK_SIZE
+}
+
+fn has_dinofs_at<F>(base_lba: u64, first_sec: Option<&[u8; SECTOR_SIZE]>, read_raw: &mut F) -> bool
+where
+    F: FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<(), HalError>,
+{
+    if let Some(s0) = first_sec
+        && &s0[0..6] == b"DINOFS"
+    {
+        return true;
+    }
+    let mut sb = [0u8; SECTOR_SIZE];
+    if read_raw(base_lba.saturating_add(DINOFS_SB_A_LBA), &mut sb).is_ok()
+        && is_dinofs_superblock(&sb)
+    {
+        return true;
+    }
+    read_raw(base_lba.saturating_add(DINOFS_SB_B_LBA), &mut sb).is_ok() && is_dinofs_superblock(&sb)
+}
+
+fn probe_gpt_partitions<F>(
+    read_raw: &mut F,
+    fat_candidates: &mut [Option<u64>],
+    fat_cand_len: &mut usize,
+) -> Option<RootfsBacking>
+where
+    F: FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<(), HalError>,
+{
+    let mut hdr = [0u8; SECTOR_SIZE];
+    read_raw(1, &mut hdr).ok()?;
+    if &hdr[0..8] != b"EFI PART" {
+        return None;
+    }
+    let entry_lba = u64::from_le_bytes(hdr[72..80].try_into().ok()?);
+    let num_entries = u32::from_le_bytes(hdr[80..84].try_into().ok()?).min(128) as usize;
+    let entry_size = u32::from_le_bytes(hdr[84..88].try_into().ok()?) as usize;
+    if entry_size < 128 || entry_size > SECTOR_SIZE || !SECTOR_SIZE.is_multiple_of(entry_size) {
+        return None;
+    }
+    let per_sec = SECTOR_SIZE / entry_size;
+    let mut sec = [0u8; SECTOR_SIZE];
+    let mut loaded_sec = u64::MAX;
+
+    for idx in 0..num_entries {
+        let s_lba = entry_lba + (idx / per_sec) as u64;
+        if s_lba != loaded_sec {
+            if read_raw(s_lba, &mut sec).is_err() {
+                break;
+            }
+            loaded_sec = s_lba;
+        }
+        let off = (idx % per_sec) * entry_size;
+        let e = &sec[off..off + 128];
+        if e[0..16].iter().all(|&b| b == 0) {
+            continue;
+        }
+        let first_lba = u64::from_le_bytes(e[32..40].try_into().ok()?);
+        let last_lba = u64::from_le_bytes(e[40..48].try_into().ok()?);
+        if first_lba == 0 || last_lba < first_lba {
+            continue;
+        }
+        let count = last_lba - first_lba + 1;
+        if idx == 0 {
+            push_unique(fat_candidates, fat_cand_len, first_lba);
+        }
+        if count >= 16 && has_dinofs_at(first_lba, None, read_raw) {
+            return Some(RootfsBacking::partition(first_lba, count));
+        }
+    }
+    None
+}
