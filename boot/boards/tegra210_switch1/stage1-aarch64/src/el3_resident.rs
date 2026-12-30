@@ -66,9 +66,12 @@ fn ap_reset_entry_phys() -> u64 {
 }
 
 fn cpu_on(target_mpidr: u64, entry: u64, context: u64) -> i64 {
-    let Some(id @ 1..=3) = psci_core_id(target_mpidr) else {
+    let Some(id) = psci_core_id(target_mpidr) else {
         return INVALID_PARAMETERS;
     };
+    if id == 0 {
+        return ALREADY_ON;
+    }
     if entry == 0 || (entry & 3) != 0 {
         return INVALID_PARAMETERS;
     }
