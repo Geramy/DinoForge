@@ -70,6 +70,7 @@ const PMC_OSC_EDPD_OVER: u32 = 0x1A4;
 const PMC_TSC_MULT: u32 = 0x2B4;
 const PMC_CNTRL2: u32 = 0x440;
 const PMC_STRAPPING_OPT_A: u32 = 0x464;
+const PMC_SCRATCH190: u32 = 0x818;
 const PMC_SDMMC1_IO_RAIL_BIT: u32 = 1 << 12;
 const MAX77620_REG_LDO2_CFG: u8 = 0x27;
 const MAX77620_LDO2_3V3_ENABLE: u8 = 0xF2;
@@ -231,7 +232,7 @@ pub fn bringup_pmic(soc_rev: SocRevision) -> Result<(), &'static str> {
     i2c_write_reg(i2c_base, addr, 0x04, 0x40)?; // CNFGBBC: resistor 1K, charger off
     i2c_write_reg(i2c_base, addr, 0x41, 0x58)?; // ONOFFCNFG1: 6s forced shutdown
     i2c_write_reg(i2c_base, addr, 0x22, 0x05)?; // SD_CFG2: ROVS_EN_SD0 | RSVD (disable SD1 remote sense)
-    mmio_write32(pmc + 0x298, mmio_read32(pmc + 0x298) & !1); // PMC_SCRATCH190: clear WDT_DURING_BR
+    mmio_write32(pmc + PMC_SCRATCH190, mmio_read32(pmc + PMC_SCRATCH190) & !1); // Clear WDT_DURING_BR
 
     if is_t210 {
         for &(reg, val) in &[
