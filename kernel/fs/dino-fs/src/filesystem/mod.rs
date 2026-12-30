@@ -11,6 +11,12 @@ mod write_range;
 
 pub use extent_plan::{DinoCrc32cStream, DinoExtentPlan};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MountPolicy {
+    ExistingOnly,
+    FormatOnFailure,
+}
+
 use ::alloc::boxed::Box;
 use ::alloc::vec;
 use ::alloc::vec::Vec;
@@ -37,6 +43,21 @@ pub struct DinoFs {
 }
 
 impl DinoFs {
+    /// Opens a volume under an explicit policy; mount-only never writes on failure.
+    pub fn open<B: BlockDevice>(
+        dev: &mut B,
+        alloc_groups: u32,
+        policy: MountPolicy,
+    ) -> Result<(Self, bool), HalError> {
+        match Self::mount(dev) {
+            Ok(fs) => Ok((fs, true)),
+            Err(error) => match policy {
+                MountPolicy::ExistingOnly => Err(error),
+                MountPolicy::FormatOnFailure => Self::format(dev, alloc_groups).map(|fs| (fs, false)),
+            },
+        }
+    }
+
     pub fn format<B: BlockDevice>(dev: &mut B, alloc_groups: u32) -> Result<Self, HalError> {
         let total_blocks = dev.sector_count() / SECTORS_PER_BLOCK;
         if total_blocks < FIRST_DATA_BLOCK + 8 {

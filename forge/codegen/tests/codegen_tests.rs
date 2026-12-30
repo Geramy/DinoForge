@@ -440,10 +440,12 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
     assert!(
         lib_rs.contains("drv_power_universal::devices::tegra_switch_pmic::open_tegra_switch_pmic(None)")
     );
-    assert!(lib_rs.contains("type BootBlock = drv_nvme::TegraSdmmcDevice<TargetDma>;"));
-    assert!(lib_rs.contains("pub storage0: drv_nvme::TegraSdmmcDevice<TargetDma>,"));
+    assert!(lib_rs.contains("const ROOT_FS_READ_ONLY: bool = true;"));
+    assert!(lib_rs.contains("const FORMAT_ROOT_FS_ON_MOUNT_FAILURE: bool = false;"));
+    assert!(lib_rs.contains("type BootBlock = kernel_hal::ReadOnlyBlockDevice<drv_nvme::TegraSdmmcDevice<TargetDma>>;"));
+    assert!(lib_rs.contains("pub storage0: kernel_hal::ReadOnlyBlockDevice<drv_nvme::TegraSdmmcDevice<TargetDma>>,"));
     assert!(lib_rs.contains(
-        "drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, Some(boot_info.hhdm_offset + 0x700b0000), 62_914_560)"
+        "kernel_hal::ReadOnlyBlockDevice::new(drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, Some(boot_info.hhdm_offset + 0x700b0000), 62_914_560))"
     ));
     assert!(lib_rs.contains("drv_wifi_universal::brcm_bcm4356_switch_descriptor()"));
     assert!(lib_rs.contains("pub joycon0: drv_touch_hid::JoyConRailDevice,"));

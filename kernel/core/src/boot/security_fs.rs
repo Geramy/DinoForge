@@ -3,7 +3,7 @@ use crate::state::SECURITY_ENGINE;
 use core::fmt::Write;
 use drv_pci::rebar::VirtualMmioBridge;
 use drv_sec_tpm2::{TPM2_CRB_PHYS_BASE, Tpm2Device, Tpm2Hw};
-use kernel_dino_fs::DinoFs;
+use kernel_dino_fs::{DinoFs, MountPolicy};
 use kernel_driver_kit::sec_crtp::{ProtectionClass, hash_256};
 use kernel_hal::{Arch, BlockDevice, HalError, PlatformConsole, PlatformDevices, PlatformInfo};
 use runtime_abi::{BootInfo, FirmwareTableKind};
@@ -151,12 +151,12 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
         if let Some(blk) = devices.boot_block_mut() {
             blk_sectors = blk.sector_count();
             blk_diag = blk.diag_bits();
-            let init_res = match DinoFs::mount(blk) {
-                Ok(existing) => Ok((existing, true)),
-                Err(_) => {
-                    DinoFs::format(blk, P::Info::NUM_CORES as u32).map(|fresh| (fresh, false))
-                }
+            let policy = if P::Info::FORMAT_ROOT_FS_ON_MOUNT_FAILURE {
+                MountPolicy::FormatOnFailure
+            } else {
+                MountPolicy::ExistingOnly
             };
+            let init_res = DinoFs::open(blk, P::Info::NUM_CORES as u32, policy);
             Some(init_res.map(|(mut fs, pre_populated)| {
                 if pre_populated
                     && let Some(vk) = provisioned_vol_key
@@ -177,21 +177,23 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
                         }
                     }
                 }
-                if fs.stat_file("machine.id").is_none() {
-                    let _ = fs.write_file(blk, "machine.id", P::Info::MACHINE_ID.as_bytes(), 0);
-                }
-                if fs.stat_file("motd").is_none() {
-                    let _ = fs.write_file(blk, "motd", b"DinoFS v0 CoW+CRC32C OK!", 1);
-                }
-                // Unpack BINFS.PACK only if non-empty and skip entries already on disk
-                if boot_info.binpack_phys_base != 0 && boot_info.binpack_size > 4 {
-                    let pack = unsafe {
-                        core::slice::from_raw_parts(
-                            (boot_info.hhdm_offset + boot_info.binpack_phys_base) as *const u8,
-                            boot_info.binpack_size as usize,
-                        )
-                    };
-                    let _ = unpack_binfs_to_dinofs(&mut fs, blk, pack, pre_populated);
+                if !P::Info::ROOT_FS_READ_ONLY {
+                    if fs.stat_file("machine.id").is_none() {
+                        let _ = fs.write_file(blk, "machine.id", P::Info::MACHINE_ID.as_bytes(), 0);
+                    }
+                    if fs.stat_file("motd").is_none() {
+                        let _ = fs.write_file(blk, "motd", b"DinoFS v0 CoW+CRC32C OK!", 1);
+                    }
+                    // Unpack BINFS.PACK only if non-empty and skip entries already on disk
+                    if boot_info.binpack_phys_base != 0 && boot_info.binpack_size > 4 {
+                        let pack = unsafe {
+                            core::slice::from_raw_parts(
+                                (boot_info.hhdm_offset + boot_info.binpack_phys_base) as *const u8,
+                                boot_info.binpack_size as usize,
+                            )
+                        };
+                        let _ = unpack_binfs_to_dinofs(&mut fs, blk, pack, pre_populated);
+                    }
                 }
                 let motd_n = fs.read_file(blk, "motd", &mut read_buf).unwrap_or(0);
                 let info = (fs.sb.generation, fs.sb.alloc_groups, motd_n, pre_populated);

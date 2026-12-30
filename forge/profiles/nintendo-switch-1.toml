@@ -306,6 +306,8 @@ classes = ["uefi-gop", "usb-xhci", "usb-hid", "usb-mass-storage"]
 
 [storage]
 root_fs = "dino-fs"
+mount_read_only = true
+format_on_mount_failure = false
 nvme_per_core_queues = false
 
 [network]

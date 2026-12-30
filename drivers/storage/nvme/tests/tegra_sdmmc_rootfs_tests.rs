@@ -1,7 +1,7 @@
 use drv_nvme::*;
-use kernel_dino_fs::DinoFs;
+use kernel_dino_fs::{DinoFs, MountPolicy};
 use kernel_driver_kit::block_crtp::BlockEngine;
-use kernel_hal::{BlockDevice, DmaCoherency, HalError, VirtAddr};
+use kernel_hal::{BlockDevice, DmaCoherency, HalError, ReadOnlyBlockDevice, VirtAddr};
 
 struct TestCoherentDma;
 impl DmaCoherency for TestCoherentDma {
@@ -551,8 +551,9 @@ fn build_mbr_fat32_disk(rootfs_img: Option<&[u8]>, part2_dinofs: Option<&[u8]>) 
 
 #[test]
 fn sdhci_multiblock_cmd18_read_and_cmd25_write_clear_brr_bwr_before_fifo() {
-    let raw_disk = vec![0u8; 512 * 512];
-    let bus = MockSdhciController::new(raw_disk, false);
+    let mut raw_volume = MemBlock::new(512);
+    DinoFs::format(&mut raw_volume, 4).unwrap();
+    let bus = MockSdhciController::new(raw_volume.data, false);
     let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
         open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 512);
 
@@ -580,11 +581,11 @@ fn sdhci_multiblock_cmd18_read_and_cmd25_write_clear_brr_bwr_before_fifo() {
     for (i, b) in tx.iter_mut().enumerate() {
         *b = ((i * 37 + 13) & 0xFF) as u8;
     }
-    dev.write_sectors(40, &tx).expect("CMD25 multi-block write");
+    dev.write_sectors(300, &tx).expect("CMD25 multi-block write");
 
     // Read 12 sectors back with CMD18 + CMD12
     let mut rx = vec![0u8; 12 * 512];
-    dev.read_sectors(40, &mut rx)
+    dev.read_sectors(300, &mut rx)
         .expect("CMD18 multi-block read");
     assert_eq!(rx, tx);
 
@@ -695,6 +696,55 @@ fn mbr_fat32_card_without_rootfs_img_never_overwrites_mbr_on_dinofs_format() {
     assert_eq!(ctrl.write_count, 0, "physical SD card MUST NOT be written");
     assert_eq!(&ctrl.disk[0..512], &full_snapshot[0..512]);
     assert_eq!(ctrl.disk, full_snapshot);
+}
+
+#[test]
+fn switch_read_only_mount_failure_preserves_raw_sd_lbas_0_through_33() {
+    for sd_image in [build_mbr_fat32_disk(None, None), vec![0u8; 8192 * 512]] {
+        let reserved_before = sd_image[..34 * 512].to_vec();
+        let bus = MockSdhciController::new(sd_image, true);
+        let dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+            open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+        assert_eq!(dev.hw.backing_kind(), RootfsBackingKind::DetachedRam);
+
+        let mut read_only = ReadOnlyBlockDevice::new(dev);
+        assert!(DinoFs::open(&mut read_only, 4, MountPolicy::ExistingOnly).is_err());
+        assert!(DinoFs::open(&mut read_only, 4, MountPolicy::FormatOnFailure).is_err());
+        assert_eq!(
+            read_only.write_sector(8, &[0x5A; 512]),
+            Err(HalError::Unsupported)
+        );
+        let bus = read_only.inner().hw.bus();
+        assert_eq!(bus.write_count, 0);
+        assert_eq!(&bus.disk[..34 * 512], reserved_before.as_slice());
+    }
+}
+
+#[test]
+fn switch_read_only_partition_mount_reads_data_and_rejects_writes() {
+    let mut volume = MemBlock::new(512);
+    let mut fs = DinoFs::format(&mut volume, 4).unwrap();
+    fs.write_file(&mut volume, "etc/marker", b"partition-ok", 0)
+        .unwrap();
+    let sd_image = build_mbr_fat32_disk(None, Some(&volume.data));
+    let reserved_before = sd_image[..34 * 512].to_vec();
+    let bus = MockSdhciController::new(sd_image, true);
+    let dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+    let mut read_only = ReadOnlyBlockDevice::new(dev);
+    let (mounted, pre_populated) =
+        DinoFs::open(&mut read_only, 4, MountPolicy::ExistingOnly).unwrap();
+    assert!(pre_populated);
+    let mut marker = [0u8; 16];
+    let n = mounted.read_file(&mut read_only, "etc/marker", &mut marker).unwrap();
+    assert_eq!(&marker[..n], b"partition-ok");
+    assert_eq!(
+        read_only.write_sector(8, &[0x5A; 512]),
+        Err(HalError::Unsupported)
+    );
+    let bus = read_only.inner().hw.bus();
+    assert_eq!(bus.write_count, 0);
+    assert_eq!(&bus.disk[..34 * 512], reserved_before.as_slice());
 }
 
 #[test]

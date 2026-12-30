@@ -19,6 +19,8 @@ pub trait PlatformInfo {
     const REBAR_SPARSE_APERTURE: bool;
     const VIRTUAL_MMIO_BRIDGE: bool;
     const ROOT_FS: &'static str;
+    const ROOT_FS_READ_ONLY: bool = false;
+    const FORMAT_ROOT_FS_ON_MOUNT_FAILURE: bool = true;
     const VPP_ENABLED: bool;
     const PROTOCOL_STUDIO_ENABLED: bool;
     const LOOM_ENABLED: bool;
@@ -90,6 +92,51 @@ pub trait BlockDevice {
     }
     fn diag_bits(&self) -> u64 {
         0
+    }
+}
+
+/// Exposes a block device for reads while rejecting all filesystem writes.
+pub struct ReadOnlyBlockDevice<B: BlockDevice> {
+    inner: B,
+}
+
+impl<B: BlockDevice> ReadOnlyBlockDevice<B> {
+    pub const fn new(inner: B) -> Self {
+        Self { inner }
+    }
+
+    pub const fn inner(&self) -> &B {
+        &self.inner
+    }
+}
+
+impl<B: BlockDevice> BlockDevice for ReadOnlyBlockDevice<B> {
+    fn sector_size(&self) -> u32 {
+        self.inner.sector_size()
+    }
+
+    fn sector_count(&self) -> u64 {
+        self.inner.sector_count()
+    }
+
+    fn read_sector(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), HalError> {
+        self.inner.read_sector(lba, buf)
+    }
+
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), HalError> {
+        self.inner.read_sectors(lba, buf)
+    }
+
+    fn write_sector(&mut self, _lba: u64, _buf: &[u8]) -> Result<(), HalError> {
+        Err(HalError::Unsupported)
+    }
+
+    fn write_sectors(&mut self, _lba: u64, _buf: &[u8]) -> Result<(), HalError> {
+        Err(HalError::Unsupported)
+    }
+
+    fn diag_bits(&self) -> u64 {
+        self.inner.diag_bits()
     }
 }
 
