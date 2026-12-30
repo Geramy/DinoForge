@@ -438,10 +438,13 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
         lib_rs.contains("drv_power_universal::devices::tegra_switch_pmic::open_tegra_switch_pmic(None)")
     );
     assert!(lib_rs.contains("type BootBlock = drv_nvme::TegraSdmmcDevice<TargetDma>;"));
-    assert!(lib_rs.contains("pub storage0: drv_nvme::TegraSdmmcDevice<TargetDma>,"));
-    assert!(lib_rs.contains(
-        "drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, None, 62_914_560)"
-    ));
+    assert!(
+        lib_rs.contains("pub storage0: Option<drv_nvme::TegraSdmmcDevice<TargetDma>>,")
+    );
+    assert!(lib_rs.contains("storage0: None,"));
+    assert!(lib_rs.contains("self.storage0.as_mut()"));
+    assert!(!lib_rs.contains("Some(&mut self.storage0)"));
+    assert!(!lib_rs.contains("open_tegra_sdmmc("));
     assert!(lib_rs.contains("drv_wifi_universal::brcm_bcm4356_switch_descriptor()"));
     assert!(lib_rs.contains("pub joycon0: drv_touch_hid::JoyConRailDevice,"));
     assert!(lib_rs.contains("drv_touch_hid::open_joycon_rail(None, None)"));

@@ -96,14 +96,16 @@ impl DriverEmitter for StorageEmitter {
                 );
             }
         } else if has_tegra_sdmmc {
+            // Detached mode is RAM-backed and must not be exposed as a mounted SD root.
+            // Leave the block device unbound until live SDMMC/card/partition setup exists.
             plan.add_field(
-                "pub storage0: drv_nvme::TegraSdmmcDevice<TargetDma>,",
-                "storage0: drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, None, 62_914_560),",
+                "pub storage0: Option<drv_nvme::TegraSdmmcDevice<TargetDma>>,",
+                "storage0: None,",
             );
             if !has_virtio_blk {
                 plan.set_boot_block(
                     "drv_nvme::TegraSdmmcDevice<TargetDma>",
-                    "Some(&mut self.storage0)",
+                    "self.storage0.as_mut()",
                 );
             }
         }
