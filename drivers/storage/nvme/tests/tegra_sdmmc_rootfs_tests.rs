@@ -88,6 +88,7 @@ struct MockSdhciController {
     pub bwr_clears_before_fifo: usize,
     pub ordering_violations: usize,
     pub cold_cmds: Vec<u8>,
+    corrupt_read_after_write_lba: Option<u64>,
 }
 
 impl MockSdhciController {
@@ -133,6 +134,7 @@ impl MockSdhciController {
             bwr_clears_before_fifo: 0,
             ordering_violations: 0,
             cold_cmds: Vec::new(),
+            corrupt_read_after_write_lba: None,
         }
     }
 
@@ -292,7 +294,7 @@ impl SdhciBus for MockSdhciController {
                 }
                 let sec_off = (self.xfer_lba as usize) * 512;
                 let woff = sec_off + self.fifo_word_idx * 4;
-                let word = if woff + 4 <= self.disk.len() {
+                let mut word = if woff + 4 <= self.disk.len() {
                     u32::from_le_bytes([
                         self.disk[woff],
                         self.disk[woff + 1],
@@ -302,6 +304,12 @@ impl SdhciBus for MockSdhciController {
                 } else {
                     0
                 };
+                if self.write_count > 0
+                    && self.corrupt_read_after_write_lba == Some(self.xfer_lba)
+                    && self.fifo_word_idx == 0
+                {
+                    word ^= 1;
+                }
                 self.fifo_word_idx += 1;
                 if self.fifo_word_idx == 128 {
                     self.fifo_word_idx = 0;
@@ -473,9 +481,8 @@ fn build_mbr_fat32_disk(rootfs_img: Option<&[u8]>, part2_dinofs: Option<&[u8]>) 
         let off = fat_lba * 512 + (cluster as usize) * 4;
         disk[off..off + 4].copy_from_slice(&val.to_le_bytes());
     };
-    let cluster_off = |cluster: u32| -> usize {
-        (data_lba + (cluster as usize - 2) * (spc as usize)) * 512
-    };
+    let cluster_off =
+        |cluster: u32| -> usize { (data_lba + (cluster as usize - 2) * (spc as usize)) * 512 };
 
     // Reserved FAT entries + root(2), EFI(3), DINOFORGE(4)
     set_fat(&mut disk, 0, 0x0FFF_FFF8);
@@ -486,7 +493,13 @@ fn build_mbr_fat32_disk(rootfs_img: Option<&[u8]>, part2_dinofs: Option<&[u8]>) 
 
     // Root dir (cluster 2): "EFI" (8.3)
     let root_off = cluster_off(2);
-    write_short_entry(&mut disk[root_off..root_off + 32], b"EFI        ", 0x10, 3, 0);
+    write_short_entry(
+        &mut disk[root_off..root_off + 32],
+        b"EFI        ",
+        0x10,
+        3,
+        0,
+    );
 
     // EFI dir (cluster 3): LFN "DINOFORGE" + 8.3 "DINOFO~1" (9-char dir name!)
     let efi_off = cluster_off(3);
@@ -547,6 +560,41 @@ fn build_mbr_fat32_disk(rootfs_img: Option<&[u8]>, part2_dinofs: Option<&[u8]>) 
     }
 
     disk
+}
+
+/// Installs a 64 KiB, 8.3 BOOT.LOG into the synthetic FAT32 image. The cluster number can be
+/// chosen to overlap ROOTFS.IMG deliberately for a negative ownership test.
+fn add_boot_log(disk: &mut [u8], start_cluster: u32, file_size: u32, marked: bool) -> u64 {
+    const PART_LBA: u64 = 2048;
+    const FAT_LBA: u64 = PART_LBA + 32;
+    const DATA_LBA: u64 = FAT_LBA + 32;
+    const CLUSTER_SECTORS: u64 = 8;
+    let first_lba = DATA_LBA + u64::from(start_cluster - 2) * CLUSTER_SECTORS;
+    let dir_lba = DATA_LBA + (4 - 2) * CLUSTER_SECTORS;
+    let dir_base = dir_lba as usize * 512;
+    let entry_offset = if disk[dir_base + 32] == 0 { 32 } else { 64 };
+    write_short_entry(
+        &mut disk[dir_base + entry_offset..dir_base + entry_offset + 32],
+        b"BOOT    LOG",
+        0x20,
+        start_cluster,
+        file_size,
+    );
+    for i in 0..16u32 {
+        let fat_off = FAT_LBA as usize * 512 + (start_cluster + i) as usize * 4;
+        let next = if i == 15 {
+            0x0FFF_FFFF
+        } else {
+            start_cluster + i + 1
+        };
+        disk[fat_off..fat_off + 4].copy_from_slice(&next.to_le_bytes());
+    }
+    disk[first_lba as usize * 512..(first_lba + 128) as usize * 512].fill(b' ');
+    if marked {
+        disk[first_lba as usize * 512..first_lba as usize * 512 + BOOT_LOG_MARKER.len()]
+            .copy_from_slice(BOOT_LOG_MARKER);
+    }
+    first_lba
 }
 
 #[test]
@@ -660,10 +708,7 @@ fn fat32_hosted_rootfs_img_with_spc8_and_lfn_mounts_real_dinofs_and_reads_file()
     let ctrl = dev.hw.bus();
     assert_eq!(ctrl.ordering_violations, 0);
     assert_eq!(&ctrl.disk[0..512], mbr_snapshot.as_slice());
-    assert_eq!(
-        &ctrl.disk[2048 * 512..2049 * 512],
-        vbr_snapshot.as_slice()
-    );
+    assert_eq!(&ctrl.disk[2048 * 512..2049 * 512], vbr_snapshot.as_slice());
 }
 
 #[test]
@@ -722,4 +767,132 @@ fn mbr_partition2_dinofs_mounts_at_lba_offset_without_touching_partition1() {
         .expect("read etc/part2-marker");
     assert_eq!(&out[..n], marker);
     assert_eq!(dev.hw.bus().ordering_violations, 0);
+}
+
+#[test]
+fn marked_boot_log_mirror_changes_only_its_own_fat_data_sectors_and_reads_back() {
+    let rootfs = vec![0u8; 512 * 512];
+    let mut disk = build_mbr_fat32_disk(Some(&rootfs), None);
+    let log_lba = add_boot_log(&mut disk, 150, BOOT_LOG_BYTES as u32, true);
+    let before = disk.clone();
+    let bus = MockSdhciController::new(disk, true);
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+
+    assert_eq!(dev.hw.backing_kind(), RootfsBackingKind::Fat32Image);
+    assert_eq!(
+        dev.hw.backing().boot_log_extent().unwrap().phys_lba,
+        log_lba
+    );
+    assert!(dev.write_boot_log_mirror(b"[DINOBOOT] hello\n"));
+    let after = &dev.hw.bus().disk;
+    let changed: Vec<usize> = before
+        .chunks_exact(512)
+        .zip(after.chunks_exact(512))
+        .enumerate()
+        .filter_map(|(lba, (old, new))| (old != new).then_some(lba))
+        .collect();
+    assert_eq!(changed, vec![log_lba as usize]);
+    let start = log_lba as usize * 512;
+    assert!(after[start..].starts_with(BOOT_LOG_MARKER));
+    assert_eq!(
+        &after[start + BOOT_LOG_MARKER.len()..start + BOOT_LOG_MARKER.len() + 17],
+        b"[DINOBOOT] hello\n"
+    );
+    assert_eq!(dev.hw.bus().ordering_violations, 0);
+}
+
+#[test]
+fn unmarked_or_incomplete_boot_log_never_enables_raw_writes() {
+    for case in 0..4 {
+        let mut disk = build_mbr_fat32_disk(None, None);
+        let log_lba = add_boot_log(&mut disk, 150, BOOT_LOG_BYTES as u32, case != 0);
+        if case == 1 {
+            let dir_lba = 2112 + (4 - 2) * 8;
+            let size_off = dir_lba * 512 + 32 + 28;
+            disk[size_off..size_off + 4]
+                .copy_from_slice(&(BOOT_LOG_BYTES as u32 - 1).to_le_bytes());
+        } else if case == 2 {
+            let fat_off = 2080 * 512 + (150 + 7) * 4;
+            disk[fat_off..fat_off + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        } else if case == 3 {
+            let fat_off = 2080 * 512 + 150 * 4;
+            disk[fat_off..fat_off + 4].copy_from_slice(&170u32.to_le_bytes());
+            let fat_off = 2080 * 512 + 170 * 4;
+            disk[fat_off..fat_off + 4].copy_from_slice(&151u32.to_le_bytes());
+        }
+        let before = disk.clone();
+        let bus = MockSdhciController::new(disk, true);
+        let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+            open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+        assert_eq!(dev.hw.backing().boot_log_extent(), None, "case {case}");
+        assert!(!dev.write_boot_log_mirror(b"must not write"), "case {case}");
+        assert_eq!(dev.hw.bus().disk, before, "case {case}, lba {log_lba}");
+    }
+}
+
+#[test]
+fn boot_log_extent_overlapping_rootfs_is_rejected_before_any_write() {
+    let rootfs = vec![0u8; 512 * 512];
+    let mut disk = build_mbr_fat32_disk(Some(&rootfs), None);
+    // ROOTFS.IMG's second extent occupies clusters 100..131.
+    add_boot_log(&mut disk, 116, BOOT_LOG_BYTES as u32, true);
+    let before = disk.clone();
+    let bus = MockSdhciController::new(disk, true);
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+    assert_eq!(dev.hw.backing_kind(), RootfsBackingKind::Fat32Image);
+    assert_eq!(dev.hw.backing().boot_log_extent(), None);
+    assert!(!dev.write_boot_log_mirror(b"must not corrupt ROOTFS.IMG"));
+    assert_eq!(dev.hw.bus().disk, before);
+}
+
+#[test]
+fn boot_log_mirror_rejects_failed_exact_readback() {
+    let mut disk = build_mbr_fat32_disk(None, None);
+    let log_lba = add_boot_log(&mut disk, 150, BOOT_LOG_BYTES as u32, true);
+    let bus = MockSdhciController::new(disk, true);
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+    dev.hw.bus_mut().corrupt_read_after_write_lba = Some(log_lba);
+    assert!(!dev.write_boot_log_mirror(b"readback must fail"));
+}
+
+#[test]
+fn shorter_boot_log_clears_every_sector_from_a_previous_long_boot() {
+    let mut disk = build_mbr_fat32_disk(None, None);
+    let log_lba = add_boot_log(&mut disk, 150, BOOT_LOG_BYTES as u32, true);
+    let bus = MockSdhciController::new(disk, true);
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+    assert!(
+        dev.write_boot_log_mirror(&vec![b'X'; 3 * 512]),
+        "write_count={} cmd={} arg={:#x} order={}",
+        dev.hw.bus().write_count,
+        dev.hw.last_cmd_opcode(),
+        dev.hw.last_arg(),
+        dev.hw.bus().ordering_violations
+    );
+    assert!(dev.write_boot_log_mirror(b"short\n"));
+    let start = log_lba as usize * 512;
+    let after = &dev.hw.bus().disk[start..start + BOOT_LOG_BYTES as usize];
+    assert!(after.starts_with(BOOT_LOG_MARKER));
+    assert_eq!(
+        &after[BOOT_LOG_MARKER.len()..BOOT_LOG_MARKER.len() + 6],
+        b"short\n"
+    );
+    assert!(!after.contains(&b'X'));
+    assert_eq!(dev.hw.bus().ordering_violations, 0);
+}
+
+#[test]
+fn boot_log_mirror_refuses_oversized_snapshot_without_modifying_sd() {
+    let mut disk = build_mbr_fat32_disk(None, None);
+    add_boot_log(&mut disk, 150, BOOT_LOG_BYTES as u32, true);
+    let before = disk.clone();
+    let bus = MockSdhciController::new(disk, true);
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+    assert!(!dev.write_boot_log_mirror(&vec![b'A'; BOOT_LOG_BYTES as usize]));
+    assert_eq!(dev.hw.bus().disk, before);
 }

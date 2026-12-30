@@ -2,6 +2,7 @@
 
 use super::regs::{MmioSdhciBus, SDMMC_SECTOR_SIZE, SdhciBus, TegraSdmmcSlot};
 use super::{MAX_SDHCI_MULTI_SECTORS, TegraSdmmcCore, TegraSdmmcDevice};
+use crate::rootfs_backing::{BOOT_LOG_BYTES, BOOT_LOG_MARKER};
 use core::sync::atomic::{Ordering, fence};
 use kernel_driver_kit::block_crtp::{BlockEngine, BlockHw};
 use kernel_hal::{DmaCoherency, HalError, VirtAddr};
@@ -149,32 +150,53 @@ impl<B: SdhciBus> BlockHw for TegraSdmmcCore<B> {
         let Some(ext) = self.backing.boot_log_extent() else {
             return false;
         };
-        if ext.sector_count == 0 {
+        let ssz = SDMMC_SECTOR_SIZE as usize;
+        let max_bytes = BOOT_LOG_BYTES as usize;
+        if ext.sector_count != BOOT_LOG_BYTES / ssz as u64
+            || ext
+                .phys_lba
+                .checked_add(ext.sector_count)
+                .is_none_or(|end| end > self.total_blocks)
+            || bytes.len() > max_bytes - BOOT_LOG_MARKER.len()
+        {
             return false;
         }
-        let ssz = SDMMC_SECTOR_SIZE as usize;
-        let max_bytes = (ext.sector_count as usize).saturating_mul(ssz);
-        let payload = &bytes[..bytes.len().min(max_bytes)];
-        let data_sectors = payload.len().div_ceil(ssz).max(1) as u64;
-        // Write payload sectors + clear one trailing sector (if space remains) so stale lines
-        // from a previous longer boot do not bleed into the tail.
-        let clear_sectors = ext.sector_count.min(data_sectors + 1);
-        let mut sec = [b' '; 512];
-        for i in 0..clear_sectors {
-            let start = (i as usize) * ssz;
-            if start < payload.len() {
-                let end = (start + ssz).min(payload.len());
-                let take = end - start;
-                sec[..take].copy_from_slice(&payload[start..end]);
-                if take < ssz {
-                    sec[take] = b'\n';
-                    sec[take + 1..].fill(b' ');
-                }
-            } else {
-                sec.fill(b' ');
-                sec[ssz - 1] = b'\n';
+        let mut marker_sector = [0u8; 512];
+        if self
+            .read_raw_blocks_live(ext.phys_lba, 1, &mut marker_sector)
+            .is_err()
+            || !marker_sector.starts_with(BOOT_LOG_MARKER)
+        {
+            return false;
+        }
+        // Rewrite the entire fixed extent. Clearing only one sector leaves stale lines when a
+        // previous boot's log was longer than the current one.
+        for i in 0..ext.sector_count {
+            let mut sec = [b' '; 512];
+            let prefix = if i == 0 { BOOT_LOG_MARKER.len() } else { 0 };
+            if i == 0 {
+                sec[..prefix].copy_from_slice(BOOT_LOG_MARKER);
             }
-            if self.write_raw_blocks_live(ext.phys_lba + i, 1, &sec).is_err() {
+            let start = (i as usize) * ssz - if i == 0 { 0 } else { BOOT_LOG_MARKER.len() };
+            let take = bytes.len().saturating_sub(start).min(ssz - prefix);
+            if take > 0 {
+                sec[prefix..prefix + take].copy_from_slice(&bytes[start..start + take]);
+            }
+            if take > 0 && prefix + take < ssz {
+                sec[prefix + take] = b'\n';
+            }
+            if self
+                .write_raw_blocks_live(ext.phys_lba + i, 1, &sec)
+                .is_err()
+            {
+                return false;
+            }
+            let mut verify = [0u8; 512];
+            if self
+                .read_raw_blocks_live(ext.phys_lba + i, 1, &mut verify)
+                .is_err()
+                || verify != sec
+            {
                 return false;
             }
         }

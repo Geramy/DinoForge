@@ -1,7 +1,10 @@
 //! Compact `#![no_std]`, zero-`alloc` FAT32 table & LFN/8.3 directory walker for
 //! `/EFI/DINOFORGE/ROOTFS.IMG` extent discovery.
 
-use super::{MAX_ROOTFS_EXTENTS, RootfsBacking, RootfsBackingKind, RootfsExtent, SECTOR_SIZE};
+use super::{
+    BOOT_LOG_BYTES, BOOT_LOG_MARKER, MAX_ROOTFS_EXTENTS, RootfsBacking, RootfsBackingKind,
+    RootfsExtent, SECTOR_SIZE,
+};
 use kernel_hal::HalError;
 
 const ATTR_VOLUME_ID: u8 = 0x08;
@@ -119,7 +122,7 @@ impl FatCache {
     }
 }
 
-const MAX_BOOT_LOG_SECTORS: u64 = 128; // 64 KiB cap for preallocated EFI/DINOFORGE/BOOT.LOG
+const BOOT_LOG_SECTORS: u64 = BOOT_LOG_BYTES / SECTOR_SIZE as u64;
 
 pub(super) fn probe_fat32_rootfs_and_log<F>(
     part_lba: u64,
@@ -153,8 +156,8 @@ where
         return (None, None);
     }
 
-    // Optional preallocated `/EFI/DINOFORGE/BOOT.LOG` contiguous extent (in-place safe mirror).
-    let boot_log_extent = probe_contiguous_file_extent(&bpb, &mut fat, df_cl, b"BOOT.LOG", MAX_BOOT_LOG_SECTORS, read_raw);
+    // Only a fully allocated, marked BOOT.LOG may be used as the optional mirror.
+    let boot_log_extent = probe_boot_log_extent(&bpb, &mut fat, df_cl, read_raw);
 
     let Some((img_cl, img_size, img_dir)) =
         find_dir_entry(&bpb, &mut fat, df_cl, b"ROOTFS.IMG", read_raw)
@@ -162,11 +165,11 @@ where
         return (None, boot_log_extent);
     };
     if img_dir || img_cl < 2 {
-        return (None, boot_log_extent);
+        return (None, None);
     }
     let target_sectors = (img_size as u64) / (SECTOR_SIZE as u64);
     if target_sectors < 16 {
-        return (None, boot_log_extent);
+        return (None, None);
     }
 
     let mut extents = [RootfsExtent::empty(); MAX_ROOTFS_EXTENTS];
@@ -177,21 +180,23 @@ where
 
     while logical < target_sectors {
         let Some(cluster) = cur else {
-            return (None, boot_log_extent);
+            return (None, None);
         };
         steps += 1;
         if steps > bpb.total_clusters {
-            return (None, boot_log_extent);
+            return (None, None);
         }
         let Some(phys) = bpb.cluster_lba(cluster) else {
-            return (None, boot_log_extent);
+            return (None, None);
         };
         let take = (target_sectors - logical).min(bpb.spc);
-        if ext_count > 0 && extents[ext_count - 1].phys_lba + extents[ext_count - 1].sector_count == phys {
+        if ext_count > 0
+            && extents[ext_count - 1].phys_lba + extents[ext_count - 1].sector_count == phys
+        {
             extents[ext_count - 1].sector_count += take;
         } else {
             if ext_count >= MAX_ROOTFS_EXTENTS {
-                return (None, boot_log_extent);
+                return (None, None);
             }
             extents[ext_count] = RootfsExtent {
                 logical_lba: logical,
@@ -204,10 +209,18 @@ where
         if logical < target_sectors {
             cur = match fat.next_cluster(&bpb, cluster, read_raw) {
                 Some(next) => next,
-                None => return (None, boot_log_extent),
+                None => return (None, None),
             };
         }
     }
+
+    let boot_log_extent = boot_log_extent.filter(|log| {
+        !extents[..ext_count].iter().any(|rootfs| {
+            let log_end = log.phys_lba.saturating_add(log.sector_count);
+            let rootfs_end = rootfs.phys_lba.saturating_add(rootfs.sector_count);
+            log.phys_lba < rootfs_end && rootfs.phys_lba < log_end
+        })
+    });
 
     (
         Some(RootfsBacking {
@@ -222,43 +235,47 @@ where
     )
 }
 
-fn probe_contiguous_file_extent<F>(
+fn probe_boot_log_extent<F>(
     bpb: &Fat32Bpb,
     fat: &mut FatCache,
     dir_cluster: u32,
-    name: &[u8],
-    max_sectors: u64,
     read_raw: &mut F,
 ) -> Option<RootfsExtent>
 where
     F: FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<(), HalError>,
 {
-    let (start_cl, file_size, is_dir) = find_dir_entry(bpb, fat, dir_cluster, name, read_raw)?;
-    if is_dir || start_cl < 2 {
-        return None;
-    }
-    let want_sectors = ((file_size as u64) / (SECTOR_SIZE as u64)).min(max_sectors);
-    if want_sectors == 0 {
+    let (start_cl, file_size, is_dir) =
+        find_dir_entry(bpb, fat, dir_cluster, b"BOOT.LOG", read_raw)?;
+    if is_dir || start_cl < 2 || u64::from(file_size) != BOOT_LOG_BYTES {
         return None;
     }
     let first_phys = bpb.cluster_lba(start_cl)?;
-    let mut covered = want_sectors.min(bpb.spc);
+    let mut marker_sector = [0u8; SECTOR_SIZE];
+    read_raw(first_phys, &mut marker_sector).ok()?;
+    if !marker_sector.starts_with(BOOT_LOG_MARKER) {
+        return None;
+    }
+    let mut covered = BOOT_LOG_SECTORS.min(bpb.spc);
     let mut cur = start_cl;
-    while covered < want_sectors {
-        let Some(Some(next)) = fat.next_cluster(bpb, cur, read_raw) else {
-            break;
-        };
+    while covered < BOOT_LOG_SECTORS {
+        let next = fat.next_cluster(bpb, cur, read_raw)??;
         let next_phys = bpb.cluster_lba(next)?;
         if next_phys != first_phys + covered {
-            break;
+            return None;
         }
-        covered = (covered + bpb.spc).min(want_sectors);
+        covered = (covered + bpb.spc).min(BOOT_LOG_SECTORS);
         cur = next;
     }
+    if fat.next_cluster(bpb, cur, read_raw)? != None {
+        return None;
+    }
+    // Check the final mapped sector is readable before any raw write is permitted.
+    let mut last_sector = [0u8; SECTOR_SIZE];
+    read_raw(first_phys + BOOT_LOG_SECTORS - 1, &mut last_sector).ok()?;
     Some(RootfsExtent {
         logical_lba: 0,
         phys_lba: first_phys,
-        sector_count: covered,
+        sector_count: BOOT_LOG_SECTORS,
     })
 }
 

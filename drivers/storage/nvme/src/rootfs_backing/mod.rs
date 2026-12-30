@@ -18,6 +18,11 @@ use kernel_hal::HalError;
 pub const MAX_ROOTFS_EXTENTS: usize = 256;
 
 pub(super) const SECTOR_SIZE: usize = 512;
+/// BOOT.LOG is an explicitly provisioned 64 KiB text file. The first line remains in place
+/// across every mirror flush, so an unrelated file with this name is never treated as scratch.
+pub const BOOT_LOG_BYTES: u64 = 64 * 1024;
+pub const BOOT_LOG_MARKER: &[u8] =
+    b"# DinoForgeOS Switch 1 persistent boot log (overwritten in-place on boot)\n";
 const DINOFS_MAGIC: [u8; 8] = *b"DINOFS01";
 const DINOFS_VERSION: u32 = 4;
 const DINOFS_BLOCK_SIZE: u32 = 4096;
@@ -192,12 +197,9 @@ where
         for idx in [1usize, 2, 3, 0] {
             let off = 446 + idx * 16;
             let ptype = sec0[off + 4];
-            let first_lba = u32::from_le_bytes([
-                sec0[off + 8],
-                sec0[off + 9],
-                sec0[off + 10],
-                sec0[off + 11],
-            ]) as u64;
+            let first_lba =
+                u32::from_le_bytes([sec0[off + 8], sec0[off + 9], sec0[off + 10], sec0[off + 11]])
+                    as u64;
             let count = u32::from_le_bytes([
                 sec0[off + 12],
                 sec0[off + 13],
@@ -215,12 +217,9 @@ where
         for idx in 0..4usize {
             let off = 446 + idx * 16;
             let ptype = sec0[off + 4];
-            let first_lba = u32::from_le_bytes([
-                sec0[off + 8],
-                sec0[off + 9],
-                sec0[off + 10],
-                sec0[off + 11],
-            ]) as u64;
+            let first_lba =
+                u32::from_le_bytes([sec0[off + 8], sec0[off + 9], sec0[off + 10], sec0[off + 11]])
+                    as u64;
             if ptype != 0
                 && first_lba > 0
                 && (idx == 0 || matches!(ptype, 0x0B | 0x0C | 0x0E | 0xEF))
