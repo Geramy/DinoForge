@@ -221,6 +221,8 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             SDHCI_INT_STATUS,
             SDHCI_INT_CMD_COMPLETE | SDHCI_INT_BRR | SDHCI_INT_BWR | SDHCI_INT_XFER_COMPLETE,
         );
+        // Wait for card DAT0 busy release after flash programming so back-to-back writes never race.
+        let _ = self.wait_inhibit_clear(SDHCI_PRESENT_DAT_INHIBIT);
         Ok(())
     }
 
@@ -304,6 +306,8 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             SDHCI_INT_STATUS,
             SDHCI_INT_CMD_COMPLETE | SDHCI_INT_BRR | SDHCI_INT_BWR | SDHCI_INT_XFER_COMPLETE,
         );
+        // Wait for card DAT0 busy release after flash programming so back-to-back writes never race.
+        let _ = self.wait_inhibit_clear(SDHCI_PRESENT_DAT_INHIBIT);
         Ok(())
     }
 

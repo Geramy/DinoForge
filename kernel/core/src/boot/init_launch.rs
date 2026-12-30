@@ -183,7 +183,16 @@ pub(super) fn load_and_enter_init_phase<A: Arch, P: PlatformDevices>(
                         P::Info::NUM_CORES
                     );
                 }
-                let _ = super::boot_log::flush_boot_log_mounted::<P>(devices);
+                let (bl_stats, bl_fs, bl_fat32, blk_diag) =
+                    super::boot_log::flush_boot_log_mounted::<P>(devices);
+                {
+                    let mut con = PlatformConsole(devices);
+                    let _ = writeln!(
+                        con,
+                        "[bootlog]  final flush bytes={} fs={} fat32_mirror={} diag=0x{:x} -> EL0",
+                        bl_stats.total_bytes, bl_fs, bl_fat32, blk_diag
+                    );
+                }
                 // Keep early FB console active into Ring-3 init until Loom UI presents its first frame.
                 let exit_code = unsafe { A::enter_userspace(img.entry_va, img.user_stack_top) };
                 kernel_hal::boot_log::set_early_fb_active(true);

@@ -70,7 +70,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             // SDHCI PRESENT_STATE bit 16, so never reject an already-running controller on CD bit 16.
             self.bus.write16(SDHCI_BLK_SIZE, SDMMC_SECTOR_SIZE as u16);
             self.bus.write8(SDHCI_TIMEOUT_CTRL, 0x0E);
-            self.bus.write32(SDHCI_INT_ENABLE, 0xFFFF_FFFF);
+            self.bus.write32(SDHCI_INT_ENABLE, SDHCI_INT_ST_MASK);
             self.bus.write32(SDHCI_INT_SIG_ENABLE, 0);
             let stale = self.bus.read32(SDHCI_INT_STATUS);
             if stale != 0 {
@@ -81,11 +81,11 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             self.live_card = true;
             self.initialized = true;
             let inherited = self.detect_inherited_speed_mode();
-            if inherited.mode == SdmmcSpeedMode::DefaultSpeed25
-                || (matches!(
-                    inherited.mode,
-                    SdmmcSpeedMode::UhsSdr50 | SdmmcSpeedMode::UhsSdr104
-                ) && !inherited.tuning_passed)
+            // Inherit Stage-1's already-working bus mode directly; only run CMD19 tuning if
+            // Stage-1 switched to 1.8V UHS-I without completing tap tuning. Never attempt a
+            // host-only CMD6 HS switch here without a matching CAR clock transition.
+            if matches!(inherited.mode, SdmmcSpeedMode::UhsSdr50 | SdmmcSpeedMode::UhsSdr104)
+                && !inherited.tuning_passed
             {
                 let _ = self.train_high_speed_or_uhs();
             }
@@ -136,7 +136,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             SDHCI_CLK_CTRL,
             (0x80 << 8) | SDHCI_CLK_INT_EN | SDHCI_CLK_CARD_EN,
         );
-        self.bus.write32(SDHCI_INT_ENABLE, 0xFFFF_FFFF);
+        self.bus.write32(SDHCI_INT_ENABLE, SDHCI_INT_ST_MASK);
         self.bus.write32(SDHCI_INT_SIG_ENABLE, 0);
 
         self.send_live_nodata_cmd(CMD0_GO_IDLE_STATE, SDHCI_CMD_RESP_NONE, 0)?;

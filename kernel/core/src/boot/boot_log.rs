@@ -131,19 +131,23 @@ pub(super) fn emit_persist_report<P: PlatformDevices>(
 
 /// Flushes the latest boot log (including `[dinofs]`, `[netstack]`, `[user]`, `[smp]`)
 /// into the mounted DinoFS rootfs and optional FAT32 `BOOT.LOG` right before entering Ring-3.
-pub(super) fn flush_boot_log_mounted<P: PlatformDevices>(devices: &mut P) -> BootLogStats {
+pub(super) fn flush_boot_log_mounted<P: PlatformDevices>(
+    devices: &mut P,
+) -> (BootLogStats, bool, bool, u64) {
     let mut snap = vec![0u8; KERNEL_BOOT_LOG_CAPACITY];
     let (len, stats) = hal_boot_log::snapshot(&mut snap);
     if len == 0 {
-        return stats;
+        return (stats, false, false, 0);
     }
+    let (mut fs_ok, mut fat32_ok, mut diag) = (false, false, 0u64);
     let dev_ptr = (devices as *mut P) as usize;
     crate::syscall::fs::with_fs_blk::<P, _>(dev_ptr, |fs_opt, blk_opt| {
         if let (Some(fs), Some(blk)) = (fs_opt, blk_opt) {
+            diag = blk.diag_bits();
             ensure_var_log_dirs(fs, blk);
-            let _ = fs.write_file(blk, DINOFS_BOOT_LOG_PATH, &snap[..len], 0);
-            let _ = blk.write_boot_log_mirror(&snap[..len]);
+            fs_ok = fs.write_file(blk, DINOFS_BOOT_LOG_PATH, &snap[..len], 0).is_ok();
+            fat32_ok = blk.write_boot_log_mirror(&snap[..len]);
         }
     });
-    stats
+    (stats, fs_ok, fat32_ok, diag)
 }

@@ -94,6 +94,8 @@ pub const SDHCI_INT_BWR: u32 = 1 << 4;
 pub const SDHCI_INT_BRR: u32 = 1 << 5;
 pub const SDHCI_INT_ERROR: u32 = 1 << 15;
 pub const SDHCI_INT_ERR_MASK: u32 = 0xFFFF_8000;
+/// Standard SDHCI CMD/DATA/ERR status mask (excludes Tegra210 vendor bits 26..31 that overlap `ERR_MASK`).
+pub const SDHCI_INT_ST_MASK: u32 = 0x027F_00FB;
 
 /// Standard SD / eMMC command opcodes.
 pub const CMD0_GO_IDLE_STATE: u8 = 0;
