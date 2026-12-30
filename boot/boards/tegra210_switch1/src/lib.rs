@@ -12,6 +12,7 @@ pub mod board;
 pub mod bpmp_payload;
 pub mod devices;
 pub mod el3_psci;
+pub mod recovery_contract;
 pub mod sysconfig_handoff;
 
 pub use board::{Tegra210Board, TegraAuxMmio, TegraBringupReport};
