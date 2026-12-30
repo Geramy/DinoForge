@@ -183,6 +183,13 @@ fn emit_network(manifest: &MachineManifest, repo_root: &Path, plan: &mut Machine
     }
 }
 
+fn opt_hhdm_expr(base: Option<u64>) -> String {
+    match base {
+        Some(addr) => format!("Some(boot_info.hhdm_offset + 0x{addr:x})"),
+        None => "None".to_string(),
+    }
+}
+
 fn emit_hid_and_biometrics(
     manifest: &MachineManifest,
     repo_root: &Path,
@@ -226,24 +233,33 @@ fn emit_hid_and_biometrics(
             manifest.machine.id == "nintendo-switch-1" || touch_base == Some(0x7000_C500);
         if is_switch_fts4 {
             let base = touch_base.unwrap_or(0x7000_C500);
+            let car_expr = opt_hhdm_expr(manifest.boot.car_base);
+            let pinmux_expr = opt_hhdm_expr(manifest.boot.pinmux_base);
+            let gpio_expr = opt_hhdm_expr(manifest.boot.gpio_base);
+            let pmic_i2c_expr = opt_hhdm_expr(manifest.boot.pmic.i2c_base);
+            let timer_expr = opt_hhdm_expr(manifest.boot.timer_base);
             plan.add_field(
                 "pub touch0: drv_touch_hid::TouchEngine<drv_touch_hid::StmFts4TouchHw>,",
                 format!(
-                    "touch0: drv_touch_hid::new_stm_fts4_engine(Some(boot_info.hhdm_offset + 0x{base:x}), drv_touch_hid::TegraTouchAuxMmio::switch1_from_hhdm(boot_info.hhdm_offset), {sw}, {sh}),"
+                    "touch0: drv_touch_hid::new_stm_fts4_engine(Some(boot_info.hhdm_offset + 0x{base:x}), drv_touch_hid::TegraTouchAuxMmio {{ car_base: {car_expr}, pinmux_base: {pinmux_expr}, gpio_base: {gpio_expr}, pmic_i2c5_base: {pmic_i2c_expr}, timer_base: {timer_expr} }}, {sw}, {sh}),"
                 ),
             );
             plan.add_field(
                 "pub buttons0: drv_touch_hid::SwitchConsoleButtonsHw,",
-                "buttons0: drv_touch_hid::SwitchConsoleButtonsHw::from_hhdm(boot_info.hhdm_offset),",
+                format!(
+                    "buttons0: drv_touch_hid::SwitchConsoleButtonsHw::new({gpio_expr}, {pmic_i2c_expr}),"
+                ),
             );
             plan.has_stm_fts4_touch = true;
             plan.input_init_stmts
                 .push("let _ = self.touch0.hw.init_hardware();".into());
             plan.input_poll_stmts.push(
-                "if let Ok((Some(ev), _)) = self.touch0.poll() { return Some(ev); }".into(),
+                "if let Ok((Some(ev), _)) = self.touch0.poll_at(now_ns) { return Some(ev); }"
+                    .into(),
             );
-            plan.input_poll_stmts
-                .push("if let Some(ev) = self.buttons0.poll_event() { return Some(ev); }".into());
+            plan.input_poll_stmts.push(
+                "if let Some(ev) = self.buttons0.poll_event(now_ns) { return Some(ev); }".into(),
+            );
         } else {
             let mmio_expr = match touch_base {
                 Some(base) => format!("Some(boot_info.hhdm_offset + 0x{base:x})"),
@@ -254,7 +270,8 @@ fn emit_hid_and_biometrics(
                 format!("touch0: drv_touch_hid::new_i2c_hid_engine({mmio_expr}, {sw}, {sh}),"),
             );
             plan.input_poll_stmts.push(
-                "if let Ok((Some(ev), _)) = self.touch0.poll() { return Some(ev); }".into(),
+                "if let Ok((Some(ev), _)) = self.touch0.poll_at(now_ns) { return Some(ev); }"
+                    .into(),
             );
         }
     }
@@ -269,30 +286,36 @@ fn emit_hid_and_biometrics(
         } else {
             720
         };
-        let joycon_init = match manifest.fixed_driver("joycon-rail").and_then(|d| d.base) {
-            Some(left_base) => {
-                let right_base = if left_base == 0x7000_6040 {
+        let (right_expr, left_expr) = match manifest.fixed_driver("joycon-rail").and_then(|d| d.base)
+        {
+            Some(right_base) => {
+                let left_base = if right_base == 0x7000_6040 {
                     0x7000_6200
                 } else {
-                    left_base + 0x1C0
+                    right_base + 0x1C0
                 };
-                format!(
-                    "joycon0: drv_touch_hid::open_joycon_rail(Some(boot_info.hhdm_offset + 0x{left_base:x}), Some(boot_info.hhdm_offset + 0x{right_base:x})),"
+                (
+                    format!("Some(boot_info.hhdm_offset + 0x{right_base:x})"),
+                    format!("Some(boot_info.hhdm_offset + 0x{left_base:x})"),
                 )
             }
-            None => "joycon0: drv_touch_hid::open_joycon_rail(None, None),".to_string(),
+            None => ("None".to_string(), "None".to_string()),
         };
-        plan.add_field("pub joycon0: drv_touch_hid::JoyConRailDevice,", joycon_init);
+        let car_expr = opt_hhdm_expr(manifest.boot.car_base);
+        let pinmux_expr = opt_hhdm_expr(manifest.boot.pinmux_base);
+        let gpio_expr = opt_hhdm_expr(manifest.boot.gpio_base);
+        let pmc_expr = opt_hhdm_expr(manifest.boot.pmc_base);
+        let timer_expr = opt_hhdm_expr(manifest.boot.timer_base);
         plan.add_field(
-            "pub joycon_hw0: drv_touch_hid::SwitchJoyConRailHw,",
+            "pub joycon0: drv_touch_hid::SwitchJoyConRailHw,",
             format!(
-                "joycon_hw0: drv_touch_hid::SwitchJoyConRailHw::from_hhdm(boot_info.hhdm_offset, {sw}, {sh}),"
+                "joycon0: drv_touch_hid::SwitchJoyConRailHw::new({right_expr}, {left_expr}, drv_touch_hid::TegraRailAuxMmio {{ car_base: {car_expr}, pinmux_base: {pinmux_expr}, gpio_base: {gpio_expr}, pmc_base: {pmc_expr}, timer_base: {timer_expr} }}, {sw}, {sh}),"
             ),
         );
         plan.input_init_stmts
-            .push("self.joycon_hw0.init_hardware();".into());
+            .push("self.joycon0.init_hardware();".into());
         plan.input_poll_stmts.push(
-            "if let Some(ev) = self.joycon_hw0.poll_input_event() { return Some(ev); }".into(),
+            "if let Some(ev) = self.joycon0.poll_input_event(now_ns) { return Some(ev); }".into(),
         );
     }
 

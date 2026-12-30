@@ -25,7 +25,9 @@ use kernel_hal::{
     PhysAddr, PlatformDevices, PlatformInfo, SyscallHandler, TaskContext, TimerInfo, VirtAddr,
     VmRegions,
 };
-use runtime_abi::syscall::{CapId, CoreLeaseRequest, DeviceId, Errno, PERM_KIND_DEVICE, SyscallNr};
+use runtime_abi::syscall::{
+    CapId, CoreLeaseRequest, DeviceId, Errno, InputEventAbi, PERM_KIND_DEVICE, SyscallNr,
+};
 use runtime_abi::{BootInfo, FingerprintMode, MemoryKind, MemoryRegion};
 
 static MOCK_TICKS: AtomicU64 = AtomicU64::new(0);
@@ -209,12 +211,16 @@ impl BlockDevice for MemRwBlockDev {
 
 struct MockPlatform {
     blk: MemRwBlockDev,
+    last_input_poll_ns: u64,
+    emit_hw_btn: bool,
 }
 
 impl MockPlatform {
     fn new_for_test() -> Self {
         Self {
             blk: MemRwBlockDev::new(2048),
+            last_input_poll_ns: 0,
+            emit_hw_btn: false,
         }
     }
 }
@@ -229,6 +235,22 @@ impl PlatformDevices for MockPlatform {
     fn write_console(&mut self, _s: &str) {}
     fn boot_block_mut(&mut self) -> Option<&mut Self::BootBlock> {
         Some(&mut self.blk)
+    }
+    fn poll_input_event(&mut self, now_ns: u64) -> Option<InputEventAbi> {
+        // Must execute with SYSCALL_STATE released (acquiring it here verifies zero stall/deadlock).
+        let _ = test_consent_pending_count();
+        self.last_input_poll_ns = now_ns;
+        if self.emit_hw_btn {
+            self.emit_hw_btn = false;
+            Some(InputEventAbi {
+                kind: 10,
+                a: 2,
+                b: 1,
+                _pad: 0,
+            })
+        } else {
+            None
+        }
     }
 }
 
@@ -597,6 +619,30 @@ fn timer_hook_drives_global_scheduler_and_syscalls_work_end_to_end() {
     assert!(test_sandbox_for(1).allows_device(DeviceId(1)));
 
     // Clean up global pointers before stack locals drop
+    // 9. InputPoll passes A::now_ns() to PlatformDevices::poll_input_event with SYSCALL_STATE released
+    plat.emit_hw_btn = true;
+    MOCK_TICKS.store(123, Ordering::Relaxed);
+    let mut ev_out = InputEventAbi {
+        kind: 0,
+        a: 0,
+        b: 0,
+        _pad: 0,
+    };
+    let rc_in = syscall_dispatch::<MockArch, MockPlatform>(
+        SyscallNr::InputPoll as u64,
+        &mut ev_out as *mut InputEventAbi as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    );
+    assert_eq!(rc_in, 1);
+    assert_eq!(ev_out.kind, 10);
+    assert_eq!(ev_out.a, 2);
+    assert_eq!(ev_out.b, 1);
+    assert_eq!(plat.last_input_poll_ns, MockArch::now_ns());
+
     test_reclaim_all_dma_staging(4096);
     clear_runtime_test_pointers();
 

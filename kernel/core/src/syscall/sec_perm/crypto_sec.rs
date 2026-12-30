@@ -54,66 +54,72 @@ pub(crate) fn handle_get_random<A: Arch>(a0: u64, a1: u64, _a2: u64) -> isize {
     len as isize
 }
 
-pub(crate) fn handle_input_poll<P: PlatformDevices>(a0: u64) -> isize {
+pub(crate) fn handle_input_poll<A: Arch, P: PlatformDevices>(a0: u64) -> isize {
     if !valid_user_range(a0, core::mem::size_of::<InputEventAbi>() as u64, 32) {
         return Errno::Inval as isize;
     }
-    let mut st = SYSCALL_STATE.lock();
-    let w = st.gfx_info.width.max(320);
-    let h = st.gfx_info.height.max(200);
-    for slot in &mut st.virtio_inputs {
-        if let Some(inp) = slot.as_mut()
-            && let Some(decoded) = inp.poll_decoded(w, h)
-        {
-            let abi = match decoded {
-                DecodedInputEvent::KeyChar(c) => InputEventAbi {
-                    kind: 1,
-                    a: c as u32,
-                    b: 0,
-                    _pad: 0,
-                },
-                DecodedInputEvent::KeyEnter => InputEventAbi {
-                    kind: 2,
-                    a: 0,
-                    b: 0,
-                    _pad: 0,
-                },
-                DecodedInputEvent::KeyBackspace => InputEventAbi {
-                    kind: 3,
-                    a: 0,
-                    b: 0,
-                    _pad: 0,
-                },
-                DecodedInputEvent::MouseMoveAbs { x, y } => InputEventAbi {
-                    kind: 4,
-                    a: x,
-                    b: y,
-                    _pad: 0,
-                },
-                DecodedInputEvent::MouseButton { left, pressed } => InputEventAbi {
-                    kind: 5,
-                    a: left as u32,
-                    b: pressed as u32,
-                    _pad: 0,
-                },
-            };
-            unsafe { core::ptr::write_unaligned(a0 as *mut InputEventAbi, abi) };
+    let now_ns = A::now_ns();
+    let dev_ptr = {
+        let mut st = SYSCALL_STATE.lock();
+        let w = st.gfx_info.width.max(320);
+        let h = st.gfx_info.height.max(200);
+        for slot in &mut st.virtio_inputs {
+            if let Some(inp) = slot.as_mut()
+                && let Some(decoded) = inp.poll_decoded(w, h)
+            {
+                let abi = match decoded {
+                    DecodedInputEvent::KeyChar(c) => InputEventAbi {
+                        kind: 1,
+                        a: c as u32,
+                        b: 0,
+                        _pad: 0,
+                    },
+                    DecodedInputEvent::KeyEnter => InputEventAbi {
+                        kind: 2,
+                        a: 0,
+                        b: 0,
+                        _pad: 0,
+                    },
+                    DecodedInputEvent::KeyBackspace => InputEventAbi {
+                        kind: 3,
+                        a: 0,
+                        b: 0,
+                        _pad: 0,
+                    },
+                    DecodedInputEvent::MouseMoveAbs { x, y } => InputEventAbi {
+                        kind: 4,
+                        a: x,
+                        b: y,
+                        _pad: 0,
+                    },
+                    DecodedInputEvent::MouseButton { left, pressed } => InputEventAbi {
+                        kind: 5,
+                        a: left as u32,
+                        b: pressed as u32,
+                        _pad: 0,
+                    },
+                };
+                unsafe { core::ptr::write_unaligned(a0 as *mut InputEventAbi, abi) };
+                return 1;
+            }
+        }
+        if let Ok((Some(touch_ev), _)) = st.touch_engine.poll_at(now_ns) {
+            unsafe { core::ptr::write_unaligned(a0 as *mut InputEventAbi, touch_ev) };
             return 1;
         }
-    }
-    let dev_ptr = st.devices_ptr;
+        st.devices_ptr
+    };
+    // `SYSCALL_STATE` is released before polling platform input hardware so syscalls on
+    // other cores never stall during I2C/UART transactions; `try_lock_fs_io()` ensures
+    // non-blocking `&mut P` exclusivity against `boot_block_mut` and power/DVFS.
     if dev_ptr != 0
         && let Some(_fs_guard) = crate::syscall::fs::try_lock_fs_io()
     {
         let devices = unsafe { &mut *(dev_ptr as *mut P) };
-        if let Some(plat_ev) = devices.poll_input_event() {
+        if let Some(plat_ev) = devices.poll_input_event(now_ns) {
             unsafe { core::ptr::write_unaligned(a0 as *mut InputEventAbi, plat_ev) };
             return 1;
         }
-    }
-    if let Ok((Some(touch_ev), _)) = st.touch_engine.poll() {
-        unsafe { core::ptr::write_unaligned(a0 as *mut InputEventAbi, touch_ev) };
-        return 1;
     }
     0
 }

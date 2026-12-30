@@ -245,15 +245,15 @@ fn wacom_spen_live_geni_i2c_mmio_wake_and_sleep() {
 fn nintendo_switch_joycon_rail_uart_handshake_rumble_sticks_imu_and_hid_mapping() {
     assert_eq!(JoyConRailHw::NAME, "nintendo-switch-joycon-rail");
     assert_eq!(JoyConRailHw::KIND, DriverKind::Input);
-    assert_eq!(TEGRA_UART_B_LEFT_RAIL_BASE, 0x7000_6040);
-    assert_eq!(TEGRA_UART_C_RIGHT_RAIL_BASE, 0x7000_6200);
+    assert_eq!(TEGRA_UART_B_RIGHT_RAIL_BASE, 0x7000_6040);
+    assert_eq!(TEGRA_UART_C_LEFT_RAIL_BASE, 0x7000_6200);
     assert_eq!(JOYCON_RAIL_MAGIC, [0x19, 0x01, 0x03]);
 
     // Verify 12-bit analog stick pack/unpack round-trip
     let packed = encode_stick_12bit(0x0ABC, 0x0567);
     assert_eq!(decode_stick_12bit(packed), (0x0ABC, 0x0567));
 
-    // Mock 16550 UART MMIO windows for Left (UART-B) and Right (UART-C) Joy-Con rails
+    // Mock 16550 UART MMIO windows for Left (UART-C) and Right (UART-B) Joy-Con rails
     let mut left_uart = vec![0u8; 0x40];
     let mut right_uart = vec![0u8; 0x40];
     let lbase = left_uart.as_mut_ptr() as u64;

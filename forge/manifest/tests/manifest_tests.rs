@@ -88,8 +88,38 @@ fn parses_reference_profiles() {
     assert_eq!(sw1.boot.pinmux_base, Some(0x7000_3000));
     assert_eq!(sw1.boot.gpio_base, Some(0x6000_D000));
     assert_eq!(sw1.boot.pmic.cpu_pmic_addr, Some(0x1B));
-    assert_eq!(sw1.boot.pins.len(), 25);
-    assert_eq!(sw1.boot.gpios.len(), 6);
+    assert_eq!(sw1.boot.pins.len(), 29);
+    assert_eq!(sw1.boot.gpios.len(), 10);
+    for (name, offset, val) in [
+        ("TOUCH_INT", 0x220u32, 0x0058u32),
+        ("BUTTON_POWER_ON", 0x230, 0x0058),
+        ("BUTTON_VOL_UP", 0x234, 0x0058),
+        ("BUTTON_VOL_DOWN", 0x238, 0x0058),
+    ] {
+        assert!(
+            sw1.boot
+                .pins
+                .iter()
+                .any(|p| p.name == name && p.offset == offset && p.value == val),
+            "missing expected pinmux entry {name} (0x{offset:x} = 0x{val:04x})"
+        );
+    }
+    for (name, bit) in [
+        ("TOUCH_INT", 1u8),
+        ("BTN_POWER", 5),
+        ("BTN_VOL_UP", 6),
+        ("BTN_VOL_DOWN", 7),
+    ] {
+        assert!(
+            sw1.boot.gpios.iter().any(|g| g.name == name
+                && g.bank_offset == 0x500
+                && g.port_offset == 0x0C
+                && g.bit == bit
+                && !g.output
+                && !g.high),
+            "missing expected input GPIO entry {name} (PX{bit})"
+        );
+    }
     assert_eq!(sw1.boot.memory_training.mode, "tegra210_emc");
     assert_eq!(sw1.boot.ram_profiles.len(), 6);
     assert!(

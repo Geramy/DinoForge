@@ -300,6 +300,17 @@ impl<H: TouchControllerHw> TouchEngine<H> {
             None => Ok((None, TouchGesture::None)),
         }
     }
+
+    /// Time-aware poll using monotonic `now_ns` for interrupt gating and cadence control.
+    pub fn poll_at(
+        &mut self,
+        now_ns: u64,
+    ) -> Result<(Option<InputEventAbi>, TouchGesture), HalError> {
+        match self.hw.poll_raw_frame_at(now_ns)? {
+            Some(f) => Ok(self.process_frame(&f)),
+            None => Ok((None, TouchGesture::None)),
+        }
+    }
 }
 
 pub const fn new_goodix_engine(

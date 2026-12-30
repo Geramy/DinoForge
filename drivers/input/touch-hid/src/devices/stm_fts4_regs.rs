@@ -2,6 +2,7 @@
 //! register offsets, and 8-byte FIFO event decoder.
 
 use crate::gestures::TouchPoint;
+use kernel_driver_kit::mmio::MmioRegion;
 
 // --- STMicroelectronics FingerTip S (FTS4) Wire Constants ---
 pub const FTS4_I2C_ADDR: u8 = 0x49;
@@ -43,7 +44,10 @@ pub(crate) const PINMUX_GEN3_I2C_SDA: u64 = 0x0D0;
 pub(crate) const PINMUX_CAM_I2C_SCL: u64 = 0x0D4;
 pub(crate) const PINMUX_CAM_I2C_SDA: u64 = 0x0D8;
 pub(crate) const PINMUX_DAP4_SCLK: u64 = 0x150;
+pub(crate) const PINMUX_TOUCH_INT: u64 = 0x220;
 pub(crate) const PINMUX_INPUT_ENABLE: u32 = 1 << 6;
+pub(crate) const PINMUX_TRISTATE: u32 = 1 << 4;
+pub(crate) const PINMUX_PULL_UP: u32 = 2 << 2;
 pub(crate) const PINMUX_PULL_DOWN: u32 = 1 << 2;
 
 // GPIO_PORT_J (index 9): bank = 0x200, port = 0x04, pin = 7
@@ -52,12 +56,20 @@ pub(crate) const GPIO_J_OE: u64 = 0x214;
 pub(crate) const GPIO_J_OUT: u64 = 0x224;
 pub(crate) const GPIO_J7_BIT: u32 = 1 << 7;
 
+// GPIO_PORT_X (index 23): bank = 0x500, port = 0x0C, pin = 1 (active-low TOUCH_INT)
+pub const TEGRA_GPIO_X1_TOUCH_INT_BIT: u32 = 1 << 1;
+pub(crate) const GPIO_X_CNF: u64 = 0x50C;
+pub(crate) const GPIO_X_OE: u64 = 0x51C;
+pub(crate) const GPIO_X_IN: u64 = 0x53C;
+
 pub(crate) const MAX77620_I2C_ADDR: u8 = 0x3C;
 pub(crate) const MAX77620_REG_LDO6_CFG: u8 = 0x2F;
 pub(crate) const MAX77620_LDO6_2V9_ENABLE: u8 = 0xEA; // 800mV + 42*50mV = 2900mV | EN(0xC0)
 
 pub(crate) const TMRUS_CNTR_1US_OFF: u64 = 0x10;
-pub(crate) const POLL_MIN_INTERVAL_US: u32 = 8_000; // 125 Hz live I2C3 polling cadence
+pub(crate) const POLL_MIN_INTERVAL_NS: u64 = 8_000_000; // 125 Hz active polling cadence
+pub(crate) const IDLE_SAFETY_FALLBACK_NS: u64 = 100_000_000; // 100 ms idle safety check
+pub(crate) const FTS4_MAX_FIFO_DRAIN: usize = 8; // Max FIFO events drained per poll burst
 
 /// Optional Tegra210 SoC auxiliary MMIO apertures (HHDM-mapped) for Switch 1 touch bringup.
 #[derive(Debug, Clone, Copy, Default)]
@@ -78,6 +90,64 @@ impl TegraTouchAuxMmio {
             pmic_i2c5_base: Some(hhdm + 0x7000_D000),
             timer_base: Some(hhdm + 0x6000_5000),
         }
+    }
+
+    pub(crate) fn usleep(&self, us: u32) {
+        if let Some(tbase) = self.timer_base {
+            let t = MmioRegion::new(tbase);
+            let start = t.read32(TMRUS_CNTR_1US_OFF);
+            let mut ticked = false;
+            let mut spins = 0u32;
+            let limit = us.saturating_mul(512).saturating_add(16_384);
+            while t.read32(TMRUS_CNTR_1US_OFF).wrapping_sub(start) < us {
+                if t.read32(TMRUS_CNTR_1US_OFF) != start {
+                    ticked = true;
+                }
+                spins = spins.wrapping_add(1);
+                if (!ticked && spins >= 8_000) || spins >= limit {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+        } else {
+            for _ in 0..us.min(200) {
+                core::hint::spin_loop();
+            }
+        }
+    }
+
+    pub(crate) fn set_reset_pin(&self, high: bool) {
+        if let Some(gbase) = self.gpio_base {
+            let g = MmioRegion::new(gbase);
+            g.write32(GPIO_J_CNF, g.read32(GPIO_J_CNF) | GPIO_J7_BIT);
+            let out = g.read32(GPIO_J_OUT);
+            g.write32(
+                GPIO_J_OUT,
+                if high { out | GPIO_J7_BIT } else { out & !GPIO_J7_BIT },
+            );
+            g.write32(GPIO_J_OE, g.read32(GPIO_J_OE) | GPIO_J7_BIT);
+        }
+    }
+
+    pub(crate) fn configure_touch_int_input(&self) {
+        if let Some(pbase) = self.pinmux_base {
+            MmioRegion::new(pbase).write32(
+                PINMUX_TOUCH_INT,
+                PINMUX_TRISTATE | PINMUX_INPUT_ENABLE | PINMUX_PULL_UP,
+            );
+        }
+        if let Some(gbase) = self.gpio_base {
+            let g = MmioRegion::new(gbase);
+            // Clear OE first, then set CNF; never read or write OUT on input pins.
+            g.write32(GPIO_X_OE, g.read32(GPIO_X_OE) & !TEGRA_GPIO_X1_TOUCH_INT_BIT);
+            g.write32(GPIO_X_CNF, g.read32(GPIO_X_CNF) | TEGRA_GPIO_X1_TOUCH_INT_BIT);
+        }
+    }
+
+    pub(crate) fn touch_int_asserted(&self) -> bool {
+        self.gpio_base
+            .map(|gb| (MmioRegion::new(gb).read32(GPIO_X_IN) & TEGRA_GPIO_X1_TOUCH_INT_BIT) == 0)
+            .unwrap_or(true)
     }
 }
 

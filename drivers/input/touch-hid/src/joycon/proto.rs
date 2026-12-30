@@ -4,8 +4,8 @@ use kernel_driver_kit::hid_crtp::{HidChipDescriptor, HidKind, HidTransport};
 use kernel_hal::HalError;
 
 /// Tegra210 Joy-Con rail 16550 UART physical MMIO base addresses.
-pub const TEGRA_UART_B_LEFT_RAIL_BASE: u64 = 0x7000_6040;
-pub const TEGRA_UART_C_RIGHT_RAIL_BASE: u64 = 0x7000_6200;
+pub const TEGRA_UART_B_RIGHT_RAIL_BASE: u64 = 0x7000_6040;
+pub const TEGRA_UART_C_LEFT_RAIL_BASE: u64 = 0x7000_6200;
 
 /// Tegra210 16550 UART register offsets (32-bit stride).
 pub const UART_REG_THR: u64 = 0x00;
@@ -284,7 +284,7 @@ pub const SWITCH_JOYCON_RAIL_DESCRIPTOR: HidChipDescriptor = HidChipDescriptor {
     vendor: "Nintendo",
     transport: HidTransport::UsbHid,
     kind: HidKind::ComboKeyboardTrackpad,
-    bus_base: TEGRA_UART_B_LEFT_RAIL_BASE,
+    bus_base: TEGRA_UART_B_RIGHT_RAIL_BASE,
     addr_or_cs: 0,
     max_contacts: 2,
     max_x: JOYCON_CURSOR_MAX_X,

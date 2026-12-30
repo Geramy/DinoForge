@@ -4,8 +4,47 @@ use boot_board_tegra210_switch1::devices::display::{
 };
 use boot_board_tegra210_switch1::devices::emc_mc::{MC_EMEM_CFG, MC_TIMING_CONTROL, EMC_TIMING_CONTROL};
 use boot_board_tegra210_switch1::devices::pmic::{
-    I2C_CMD_ADDR0, I2C_CMD_DATA1, MAX77620_REG_SD0, MAX77620_REG_SD1, encode_ldo_mv, encode_sd_mv,
+    I2C_CMD_ADDR0, I2C_CMD_DATA1, I2C_CNFG, I2C_CNFG_SEND, I2C_CONFIG_LOAD, I2C_CONFIG_LOAD_MSTR,
+    MAX77620_REG_SD0, MAX77620_REG_SD1, encode_ldo_mv, encode_sd_mv,
 };
+use boot_board_tegra210_switch1::TegraI2cController;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static MMIO_LOCK: Mutex<()> = Mutex::new(());
+static I2C_AUTOCLEAR_ADDR: AtomicU64 = AtomicU64::new(0);
+
+unsafe fn mock_rd8(a: u64) -> u8 { unsafe { core::ptr::read_volatile(a as *const u8) } }
+unsafe fn mock_wr8(a: u64, v: u8) { unsafe { core::ptr::write_volatile(a as *mut u8, v) } }
+unsafe fn mock_rd16(a: u64) -> u16 { unsafe { core::ptr::read_volatile(a as *const u16) } }
+unsafe fn mock_wr16(a: u64, v: u16) { unsafe { core::ptr::write_volatile(a as *mut u16, v) } }
+unsafe fn mock_rd32(a: u64) -> u32 { unsafe { core::ptr::read_volatile(a as *const u32) } }
+unsafe fn mock_wr32(a: u64, v: u32) {
+    let target = I2C_AUTOCLEAR_ADDR.load(Ordering::Acquire);
+    let eff = if target != 0 && a == target { v & !I2C_CONFIG_LOAD_MSTR } else { v };
+    unsafe { core::ptr::write_volatile(a as *mut u32, eff) };
+}
+unsafe fn mock_rd64(a: u64) -> u64 { unsafe { core::ptr::read_volatile(a as *const u64) } }
+unsafe fn mock_wr64(a: u64, v: u64) { unsafe { core::ptr::write_volatile(a as *mut u64, v) } }
+
+struct ScopedI2cAutoClear;
+impl ScopedI2cAutoClear {
+    fn new(cfg_load_addr: u64) -> (std::sync::MutexGuard<'static, ()>, Self) {
+        let g = MMIO_LOCK.lock().unwrap();
+        I2C_AUTOCLEAR_ADDR.store(cfg_load_addr, Ordering::Release);
+        kernel_hal::register_mmio_ops(kernel_hal::MmioOps {
+            read8: mock_rd8, write8: mock_wr8, read16: mock_rd16, write16: mock_wr16,
+            read32: mock_rd32, write32: mock_wr32, read64: mock_rd64, write64: mock_wr64,
+        });
+        (g, Self)
+    }
+}
+impl Drop for ScopedI2cAutoClear {
+    fn drop(&mut self) {
+        I2C_AUTOCLEAR_ADDR.store(0, Ordering::Release);
+        kernel_hal::clear_mmio_ops();
+    }
+}
 use boot_board_tegra210_switch1::devices::regs::*;
 use boot_board_tegra210_switch1::devices::sdmmc::{
     SDHCI_BUF_DATA_PORT, SDHCI_BUFFER_READ_READY, SDHCI_HOST_4BIT, SDHCI_HOST_CTRL,
@@ -178,9 +217,11 @@ fn pmic_emc_display_and_sdmmc_profile_driven_bringup() {
         },
     };
 
-    // PMIC
+    // PMIC (simulate hardware auto-clearing I2C_CONFIG_LOAD_MSTR on write)
+    let _i2c_mock = ScopedI2cAutoClear::new(i2c.as_mut_ptr() as u64 + I2C_CONFIG_LOAD);
     let mut pmic = Max77620Pmic::from_config(&cfg);
     let rails = pmic.bringup_rails(&cfg.pmic).unwrap();
+    drop(_i2c_mock);
     assert!(rails.initialized);
     assert_eq!(rails.writes_applied, 7);
     assert_eq!(i2c[(I2C_CMD_ADDR0 / 4) as usize], 0x3C << 1);
@@ -272,4 +313,23 @@ fn gicv2_el3_and_psci_cpu_on_reset() {
 
     assert_eq!(psci.handle_smc(0x8400_0009, 0, 0, 0, None), 0);
     assert_eq!(pmc[(PMC_CNTRL / 4) as usize] & (1 << 4), 1 << 4);
+}
+
+#[test]
+fn tegra_i2c_controller_aborts_before_send_when_config_load_times_out() {
+    let _lock = MMIO_LOCK.lock().unwrap();
+    kernel_hal::clear_mmio_ops();
+    // Plain RAM buffer leaves I2C_CONFIG_LOAD_MSTR (bit 0) stuck at 1 after write.
+    let mut i2c = vec![0u32; 0x100 / 4];
+    let mut ctrl = TegraI2cController::new(i2c.as_mut_ptr() as u64);
+
+    assert_eq!(ctrl.init(400), Err("Tegra I2C config load timeout"));
+    assert_ne!(i2c[(I2C_CONFIG_LOAD / 4) as usize] & I2C_CONFIG_LOAD_MSTR, 0);
+
+    assert_eq!(ctrl.write_reg(0x3C, 0x27, 0xF2), Err("Tegra I2C config load timeout"));
+    assert_eq!(
+        i2c[(I2C_CNFG / 4) as usize] & I2C_CNFG_SEND,
+        0,
+        "I2C_CNFG_SEND must never be asserted when I2C_CONFIG_LOAD times out"
+    );
 }

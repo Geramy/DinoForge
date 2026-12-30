@@ -58,7 +58,7 @@ pub(crate) const PMC_PWR_DET_VAL: u64 = 0x0E4;
 pub(crate) const PMC_GPIO_BIT: u32 = 1 << 27;
 
 pub(crate) const TMRUS_CNTR_1US_OFF: u64 = 0x10;
-pub(crate) const POLL_CADENCE_US: u32 = 15_000;
+pub(crate) const POLL_CADENCE_NS: u64 = 15_000_000;
 pub(crate) const CONN_TIMEOUT_US: u32 = 1_800_000;
 
 pub(crate) const JC_RCV_MAGIC: [u8; 3] = [0x19, 0x81, 0x03];
@@ -122,11 +122,6 @@ impl TegraRailAuxMmio {
         }
     }
 
-    pub(crate) fn now_us(&self) -> Option<u32> {
-        self.timer_base
-            .map(|b| MmioRegion::new(b).read32(TMRUS_CNTR_1US_OFF))
-    }
-
     pub(crate) fn usleep(&self, us: u32) {
         if let Some(tbase) = self.timer_base {
             let t = MmioRegion::new(tbase);
@@ -158,8 +153,9 @@ impl TegraRailAuxMmio {
         if let Some(gb) = self.gpio_base {
             let g = MmioRegion::new(gb);
             let m = 1u32 << bit;
-            g.write32(bank + port, g.read32(bank + port) | m);
+            // Clear OE first, then set CNF; never read or write OUT on input pins.
             g.write32(bank + 0x10 + port, g.read32(bank + 0x10 + port) & !m);
+            g.write32(bank + port, g.read32(bank + port) | m);
         }
     }
 

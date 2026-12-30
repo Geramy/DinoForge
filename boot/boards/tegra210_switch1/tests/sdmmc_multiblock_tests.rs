@@ -7,7 +7,24 @@ use boot_board_tegra210_switch1::devices::emc_mc::{
     MC_TIMING_CONTROL, MC_VIDEO_PROTECT_BOM, MC_VIDEO_PROTECT_SIZE_MB, dram_vendor_for_strap,
     encode_mrw,
 };
-use boot_board_tegra210_switch1::devices::pmic::{I2C_CMD_DATA1, MAX77620_REG_LDO2_CFG};
+use boot_board_tegra210_switch1::devices::pmic::{
+    I2C_CMD_DATA1, I2C_CONFIG_LOAD, I2C_CONFIG_LOAD_MSTR, MAX77620_REG_LDO2_CFG,
+};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SDMMC_I2C_CFG_ADDR: AtomicU64 = AtomicU64::new(0);
+unsafe fn sd_rd8(a: u64) -> u8 { unsafe { core::ptr::read_volatile(a as *const u8) } }
+unsafe fn sd_wr8(a: u64, v: u8) { unsafe { core::ptr::write_volatile(a as *mut u8, v) } }
+unsafe fn sd_rd16(a: u64) -> u16 { unsafe { core::ptr::read_volatile(a as *const u16) } }
+unsafe fn sd_wr16(a: u64, v: u16) { unsafe { core::ptr::write_volatile(a as *mut u16, v) } }
+unsafe fn sd_rd32(a: u64) -> u32 { unsafe { core::ptr::read_volatile(a as *const u32) } }
+unsafe fn sd_wr32(a: u64, v: u32) {
+    let target = SDMMC_I2C_CFG_ADDR.load(Ordering::Acquire);
+    let eff = if target != 0 && a == target { v & !I2C_CONFIG_LOAD_MSTR } else { v };
+    unsafe { core::ptr::write_volatile(a as *mut u32, eff) };
+}
+unsafe fn sd_rd64(a: u64) -> u64 { unsafe { core::ptr::read_volatile(a as *const u64) } }
+unsafe fn sd_wr64(a: u64, v: u64) { unsafe { core::ptr::write_volatile(a as *mut u64, v) } }
 use boot_board_tegra210_switch1::devices::regs::*;
 use boot_board_tegra210_switch1::devices::sdmmc::{
     SDHCI_ARGUMENT, SDHCI_BLOCK_COUNT, SDHCI_BLOCK_SIZE, SDHCI_BUF_DATA_PORT,
@@ -505,12 +522,20 @@ fn switch1_sdmmc1_pinmux_gpio_e4_ldo2_sysctr0_and_rcm_recovery() {
     ctrl.mark_rcm_recovery();
     assert_ne!(pmc[(PMC_SCRATCH0 / 4) as usize] & PMC_SCRATCH0_MODE_RCM, 0);
 
-    // MAX77620 LDO2 3.3V enable via bounded I2C5
+    // MAX77620 LDO2 3.3V enable via bounded I2C5 (simulate hardware I2C_CONFIG_LOAD self-clear)
     let mut cfg = BootStageConfig::empty();
     cfg.pmic_i2c_base = i2c.as_mut_ptr() as u64;
     cfg.pmic_addr = 0x3C;
+    SDMMC_I2C_CFG_ADDR.store(cfg.pmic_i2c_base + I2C_CONFIG_LOAD, Ordering::Release);
+    kernel_hal::register_mmio_ops(kernel_hal::MmioOps {
+        read8: sd_rd8, write8: sd_wr8, read16: sd_rd16, write16: sd_wr16,
+        read32: sd_rd32, write32: sd_wr32, read64: sd_rd64, write64: sd_wr64,
+    });
     let mut pmic = Max77620Pmic::from_config(&cfg);
-    pmic.enable_sdmmc1_ldo2_3v3().unwrap();
+    let res = pmic.enable_sdmmc1_ldo2_3v3();
+    SDMMC_I2C_CFG_ADDR.store(0, Ordering::Release);
+    kernel_hal::clear_mmio_ops();
+    res.unwrap();
     assert_eq!(
         i2c[(I2C_CMD_DATA1 / 4) as usize],
         (0xF2u32 << 8) | (MAX77620_REG_LDO2_CFG as u32)

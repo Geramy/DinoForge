@@ -1,8 +1,8 @@
 //! Nintendo Switch 1 Joy-Con Rail UART CRTP Leaf Driver (`JoyConRailHw`, `HidEngine<JoyConRailHw>`).
 //!
 //! Drives both docked Joy-Con rails on Tegra210 (`HAC-001` / `T210` & Mariko `T210B01`):
-//! - **Left Joy-Con Rail**: Tegra `UART-B` @ `0x7000_6040`
-//! - **Right Joy-Con Rail**: Tegra `UART-C` @ `0x7000_6200`
+//! - **Right Joy-Con Rail**: Tegra `UART-B` @ `0x7000_6040`
+//! - **Left Joy-Con Rail**: Tegra `UART-C` @ `0x7000_6200`
 //! - Standard Tegra 16550 UART registers (`THR/RBR = 0x00`, `LCR = 0x0C`, `LSR = 0x14`)
 //! - Real Joy-Con rail framing (`MAGIC = [0x19, 0x01, 0x03]`, CRC-8, baud rate switch
 //!   `1 Mbps -> 3 Mbps`, subcommand `0x01` handshake, `0x10` HD Rumble 8-byte LRA payload,
@@ -63,8 +63,8 @@ impl DriverMeta for JoyConRailHw {
 }
 
 impl JoyConRailHw {
-    /// Creates a Joy-Con Rail UART leaf bound to optional mapped Left (`UART-B`) and Right
-    /// (`UART-C`) 16550 MMIO apertures.
+    /// Creates a Joy-Con Rail UART leaf bound to optional mapped Left (`UART-C`) and Right
+    /// (`UART-B`) 16550 MMIO apertures.
     pub const fn new(left_uart_mmio: Option<u64>, right_uart_mmio: Option<u64>) -> Self {
         Self {
             left_uart: match left_uart_mmio {

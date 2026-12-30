@@ -87,18 +87,33 @@ impl TegraI2cController {
         self.mmio.map(|m| m.read32(off)).unwrap_or(0)
     }
 
-    pub fn init(&mut self, bus_khz: u32) {
+    fn load_config(&mut self) -> Result<(), &'static str> {
+        self.wr(I2C_CONFIG_LOAD, I2C_CONFIG_LOAD_MSTR);
+        if self.mmio.is_none() {
+            return Ok(());
+        }
+        for _ in 0..400u32 {
+            if (self.rd(I2C_CONFIG_LOAD) & I2C_CONFIG_LOAD_MSTR) == 0 {
+                return Ok(());
+            }
+            core::hint::spin_loop();
+        }
+        Err("Tegra I2C config load timeout")
+    }
+
+    pub fn init(&mut self, bus_khz: u32) -> Result<(), &'static str> {
         let div = if bus_khz >= 400 { 0x0019_0001 } else { 0x0064_0001 };
         self.wr(I2C_CLK_DIVISOR, div);
         self.wr(I2C_BUS_CLEAR_CONFIG, 0x0000_0000);
-        self.wr(I2C_CONFIG_LOAD, I2C_CONFIG_LOAD_MSTR);
+        self.load_config()
     }
 
     /// Writes `(reg, val)` to 7-bit I2C slave `addr`.
     pub fn write_reg(&mut self, addr: u8, reg: u8, val: u8) -> Result<(), &'static str> {
         self.wr(I2C_CMD_ADDR0, ((addr as u32) & 0x7F) << 1);
         self.wr(I2C_CMD_DATA1, ((val as u32) << 8) | (reg as u32));
-        self.wr(I2C_CONFIG_LOAD, I2C_CONFIG_LOAD_MSTR);
+        self.wr(I2C_CNFG, I2C_CNFG_LEN_2BYTES);
+        self.load_config()?;
         self.wr(I2C_CNFG, I2C_CNFG_LEN_2BYTES | I2C_CNFG_SEND);
 
         if self.mmio.is_none() {
@@ -165,7 +180,7 @@ impl Max77620Pmic {
         if self.pmic_addr == 0 {
             return Err("PMIC enabled in BootStageConfig with pmic_addr == 0");
         }
-        self.i2c.init(pmic_cfg.i2c_bus_khz);
+        self.i2c.init(pmic_cfg.i2c_bus_khz)?;
 
         let mut applied = 0usize;
         if pmic_cfg.vdd_core_mv != 0 {

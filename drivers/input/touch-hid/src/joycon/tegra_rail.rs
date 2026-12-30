@@ -52,7 +52,8 @@ pub struct SwitchJoyConRailHw {
     right: RailChan,
     aux: TegraRailAuxMmio,
     hw_initialized: bool,
-    last_poll_us: u32,
+    has_polled: bool,
+    last_poll_ns: u64,
     buttons: u32,
     lstick_x: u16,
     lstick_y: u16,
@@ -80,7 +81,8 @@ impl SwitchJoyConRailHw {
             right: RailChan::new(right_uart_b),
             aux,
             hw_initialized: false,
-            last_poll_us: 0,
+            has_polled: false,
+            last_poll_ns: 0,
             buttons: 0,
             lstick_x: 2048,
             lstick_y: 2048,
@@ -315,8 +317,9 @@ impl SwitchJoyConRailHw {
         }
     }
 
-    /// Non-blocking Joy-Con rail poll (~66 Hz cadence) returning the next translated `InputEventAbi`.
-    pub fn poll_input_event(&mut self) -> Option<InputEventAbi> {
+    /// Non-blocking Joy-Con rail poll (~66 Hz cadence using monotonic `now_ns`) returning the next
+    /// translated `InputEventAbi`.
+    pub fn poll_input_event(&mut self, now_ns: u64) -> Option<InputEventAbi> {
         if let Some(ev) = self.pop_ev() {
             return Some(ev);
         }
@@ -327,14 +330,12 @@ impl SwitchJoyConRailHw {
             self.hw_initialized = true;
             self.aux.init_rail_hw();
         }
-        let now_us = self
-            .aux
-            .now_us()
-            .unwrap_or(self.last_poll_us.wrapping_add(POLL_CADENCE_US));
-        if now_us.wrapping_sub(self.last_poll_us) < POLL_CADENCE_US {
+        if self.has_polled && now_ns.saturating_sub(self.last_poll_ns) < POLL_CADENCE_NS {
             return None;
         }
-        self.last_poll_us = now_us;
+        self.has_polled = true;
+        self.last_poll_ns = now_ns;
+        let now_us = (now_ns / 1_000) as u32;
 
         self.detect_rails();
         self.step_rail(false, now_us);

@@ -178,7 +178,7 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
         }
 
         // --- Input, Hardware Security, Entropy, Identity & Consent Permissions ---
-        x if x == SyscallNr::InputPoll as u64 => sec_perm::handle_input_poll::<P>(a0),
+        x if x == SyscallNr::InputPoll as u64 => sec_perm::handle_input_poll::<A, P>(a0),
         x if x == SyscallNr::SecStatus as u64 => sec_perm::handle_sec_status(a0),
         x if x == SyscallNr::SecUnlockUser as u64 => sec_perm::handle_sec_unlock_user(a0, a1, a2),
         x if x == SyscallNr::SecLockVault as u64 => sec_perm::handle_sec_lock_vault(a0),

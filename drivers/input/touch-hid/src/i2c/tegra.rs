@@ -51,14 +51,15 @@ pub const TEGRA_I2C_HDR_REP_START: u32 = 1 << 16;
 pub const TEGRA_I2C_HDR_IE_ENABLE: u32 = 1 << 17;
 pub const TEGRA_I2C_HDR_READ: u32 = 1 << 19;
 
-fn load_cfg_wait(r: MmioRegion) {
+fn load_cfg_wait(r: MmioRegion) -> Result<(), HalError> {
     r.write32(TEGRA_I2C_CONFIG_LOAD, TEGRA_I2C_CFG_LOAD_VAL);
     for _ in 0..400u32 {
         if (r.read32(TEGRA_I2C_CONFIG_LOAD) & TEGRA_I2C_CFG_LOAD_MSTR) == 0 {
-            break;
+            return Ok(());
         }
         core::hint::spin_loop();
     }
+    Err(HalError::Exhausted)
 }
 
 fn wait_normal_done(r: MmioRegion) -> Result<(), HalError> {
@@ -78,10 +79,10 @@ fn wait_normal_done(r: MmioRegion) -> Result<(), HalError> {
 
 /// Initializes a Tegra210 I2C master controller (`SF` div 6 -> 400 kHz from 19.2 MHz CLK_M,
 /// executes bus clear, and clears latched interrupt status).
-pub fn tegra_i2c_init(r: MmioRegion) {
+pub fn tegra_i2c_init(r: MmioRegion) -> Result<(), HalError> {
     r.write32(TEGRA_I2C_CLK_DIVISOR, (5 << 16) | 1);
     r.write32(TEGRA_I2C_BUS_CLEAR_CONFIG, (9 << 16) | 3);
-    load_cfg_wait(r);
+    load_cfg_wait(r)?;
     for _ in 0..2_000u32 {
         if (r.read32(TEGRA_I2C_INT_STATUS) & TEGRA_I2C_INT_BUS_CLEAR_DONE) != 0 {
             break;
@@ -91,6 +92,7 @@ pub fn tegra_i2c_init(r: MmioRegion) {
     let _ = r.read32(TEGRA_I2C_BUS_CLEAR_STATUS);
     let int_st = r.read32(TEGRA_I2C_INT_STATUS);
     r.write32(TEGRA_I2C_INT_STATUS, int_st);
+    Ok(())
 }
 
 fn pack_le_u32(bytes: &[u8]) -> u32 {
@@ -116,7 +118,7 @@ pub fn tegra_i2c_send_normal(r: MmioRegion, addr_7bit: u8, tx: &[u8]) -> Result<
         | TEGRA_I2C_NEW_MASTER_FSM
         | TEGRA_I2C_CMD1_WRITE;
     r.write32(TEGRA_I2C_CNFG, cnfg);
-    load_cfg_wait(r);
+    load_cfg_wait(r)?;
     r.write32(TEGRA_I2C_CNFG, cnfg | TEGRA_I2C_NORMAL_MODE_GO);
     wait_normal_done(r)
 }
@@ -132,7 +134,7 @@ pub fn tegra_i2c_recv_normal(r: MmioRegion, addr_7bit: u8, rx: &mut [u8]) -> Res
         | TEGRA_I2C_NEW_MASTER_FSM
         | TEGRA_I2C_CMD1_READ;
     r.write32(TEGRA_I2C_CNFG, cnfg);
-    load_cfg_wait(r);
+    load_cfg_wait(r)?;
     r.write32(TEGRA_I2C_CNFG, cnfg | TEGRA_I2C_NORMAL_MODE_GO);
     wait_normal_done(r)?;
     let w1 = r.read32(TEGRA_I2C_CMD_DATA1);
@@ -162,7 +164,7 @@ fn tegra_i2c_send_packet(r: MmioRegion, addr_7bit: u8, tx: &[u8]) -> Result<(), 
         TEGRA_I2C_FIFO_CONTROL,
         TEGRA_I2C_FIFO_RX_FLUSH | TEGRA_I2C_FIFO_TX_FLUSH,
     );
-    load_cfg_wait(r);
+    load_cfg_wait(r)?;
     r.write32(TEGRA_I2C_CNFG, cnfg | TEGRA_I2C_PACKET_MODE_GO);
 
     r.write32(TEGRA_I2C_TX_FIFO, TEGRA_I2C_PKT_PROT_I2C);
@@ -217,7 +219,7 @@ pub fn tegra_i2c_xfer_packet(
         TEGRA_I2C_FIFO_CONTROL,
         TEGRA_I2C_FIFO_RX_FLUSH | TEGRA_I2C_FIFO_TX_FLUSH,
     );
-    load_cfg_wait(r);
+    load_cfg_wait(r)?;
     r.write32(TEGRA_I2C_CNFG, cnfg | TEGRA_I2C_PACKET_MODE_GO);
 
     // 1. Write phase with repeated-start flag (no STOP between TX and RX)

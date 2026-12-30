@@ -18,12 +18,12 @@ pub(crate) fn write_input_and_gpu_platform_methods(
     if !plan.input_poll_stmts.is_empty() {
         writeln!(
             out,
-            "\n    fn poll_input_event(&mut self) -> Option<runtime_abi::syscall::InputEventAbi> {{"
+            "\n    fn poll_input_event(&mut self, now_ns: u64) -> Option<runtime_abi::syscall::InputEventAbi> {{"
         )?;
         for stmt in &plan.input_poll_stmts {
             writeln!(out, "        {stmt}")?;
         }
-        writeln!(out, "        None\n    }}")?;
+        writeln!(out, "        let _ = now_ns;\n        None\n    }}")?;
     }
     if plan.has_stm_fts4_touch {
         writeln!(

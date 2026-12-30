@@ -80,7 +80,7 @@ pub trait PlatformDevices {
     /// Initializes platform-fixed input silicon (touchscreen, physical console buttons, Joy-Con rails).
     fn init_platform_input(&mut self) {}
     /// Non-blocking poll of platform-fixed input devices (touchscreen, buttons, Joy-Con rails).
-    fn poll_input_event(&mut self) -> Option<runtime_abi::syscall::InputEventAbi> {
+    fn poll_input_event(&mut self, _now_ns: u64) -> Option<runtime_abi::syscall::InputEventAbi> {
         None
     }
     /// Formats a concise diagnostic summary of platform input hardware (e.g. touch chip ID).

@@ -352,8 +352,7 @@ impl MmioI2cBus {
         if self.kind != I2cControllerKind::Tegra210 {
             return Err(HalError::Unsupported);
         }
-        super::tegra::tegra_i2c_init(r);
-        Ok(())
+        super::tegra::tegra_i2c_init(r)
     }
 
     /// Reads `out.len()` bytes starting at 8-bit register `reg` from `addr_7bit`.

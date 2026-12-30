@@ -20,7 +20,7 @@ schema_version = 1
 #   Storage:   Tegra210 SDMMC1 microSDXC (`0x700B_0000`, 4-bit UHS-I) / SDMMC4 eMMC 5.1 (`0x700B_0600`)
 #   Wi-Fi/BT:  Broadcom BCM4356 Wi-Fi 5 (802.11ac 2x2) + Bluetooth 4.1 on SDMMC2 (`0x700B_0200`)
 #   Touch:     Capacitive multi-touchscreen controller on Tegra I2C3 (`0x7000_C500`)
-#   Input:     Left & Right Joy-Con Rail 16550 UARTs (`UART-B` @ 0x7000_6040, `UART-C` @ 0x7000_6200)
+#   Input:     Right & Left Joy-Con Rail 16550 UARTs (`UART-B` Right @ 0x7000_6040, `UART-C` Left @ 0x7000_6200)
 
 [machine]
 id = "nintendo-switch-1"
@@ -360,6 +360,26 @@ name = "LCD_RST"
 offset = 0x204
 value = 0x0004
 
+[[boot.pins]]
+name = "TOUCH_INT"
+offset = 0x220
+value = 0x0058
+
+[[boot.pins]]
+name = "BUTTON_POWER_ON"
+offset = 0x230
+value = 0x0058
+
+[[boot.pins]]
+name = "BUTTON_VOL_UP"
+offset = 0x234
+value = 0x0058
+
+[[boot.pins]]
+name = "BUTTON_VOL_DOWN"
+offset = 0x238
+value = 0x0058
+
 # Tegra210 GPIO (`0x6000_D000`) boot pin configuration (bank = port/4 * 0x100, port = (port%4) * 4)
 [[boot.gpios]]
 name = "SDMMC1_PWR"
@@ -407,6 +427,38 @@ bank_offset = 0x500
 port_offset = 0x04
 bit = 2
 output = true
+high = false
+
+[[boot.gpios]]
+name = "TOUCH_INT"
+bank_offset = 0x500
+port_offset = 0x0C
+bit = 1
+output = false
+high = false
+
+[[boot.gpios]]
+name = "BTN_POWER"
+bank_offset = 0x500
+port_offset = 0x0C
+bit = 5
+output = false
+high = false
+
+[[boot.gpios]]
+name = "BTN_VOL_UP"
+bank_offset = 0x500
+port_offset = 0x0C
+bit = 6
+output = false
+high = false
+
+[[boot.gpios]]
+name = "BTN_VOL_DOWN"
+bank_offset = 0x500
+port_offset = 0x0C
+bit = 7
+output = false
 high = false
 
 [boot.storage]

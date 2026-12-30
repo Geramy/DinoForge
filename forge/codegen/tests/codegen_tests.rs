@@ -446,14 +446,21 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
         "drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, Some(boot_info.hhdm_offset + 0x700b0000), 62_914_560)"
     ));
     assert!(lib_rs.contains("drv_wifi_universal::brcm_bcm4356_switch_descriptor()"));
-    assert!(lib_rs.contains("pub joycon0: drv_touch_hid::JoyConRailDevice,"));
-    assert!(lib_rs.contains(
-        "drv_touch_hid::open_joycon_rail(Some(boot_info.hhdm_offset + 0x70006040), Some(boot_info.hhdm_offset + 0x70006200))"
-    ));
     assert!(lib_rs.contains("pub touch0: drv_touch_hid::TouchEngine<drv_touch_hid::StmFts4TouchHw>,"));
     assert!(lib_rs.contains("pub buttons0: drv_touch_hid::SwitchConsoleButtonsHw,"));
-    assert!(lib_rs.contains("pub joycon_hw0: drv_touch_hid::SwitchJoyConRailHw,"));
-    assert!(lib_rs.contains("fn poll_input_event(&mut self)"));
+    assert!(lib_rs.contains("pub joycon0: drv_touch_hid::SwitchJoyConRailHw,"));
+    assert!(lib_rs.contains(
+        "drv_touch_hid::SwitchJoyConRailHw::new(Some(boot_info.hhdm_offset + 0x70006040), Some(boot_info.hhdm_offset + 0x70006200),"
+    ));
+    assert!(
+        !lib_rs.contains("pub joycon_hw0:"),
+        "must not emit duplicate joycon_hw0 field"
+    );
+    assert!(
+        !lib_rs.contains("JoyConRailDevice"),
+        "must not emit dead duplicate JoyConRailDevice field"
+    );
+    assert!(lib_rs.contains("fn poll_input_event(&mut self, now_ns: u64)"));
     assert!(lib_rs.contains("fn gpu_telemetry_info(&self)"));
     assert!(lib_rs.contains("Maxwell GM20B"));
     assert!(!lib_rs.contains("UniversalAudioDevice"));

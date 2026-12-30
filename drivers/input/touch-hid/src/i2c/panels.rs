@@ -13,6 +13,11 @@ pub trait TouchControllerHw: DriverMeta {
     const MAX_POINTS: usize;
 
     fn poll_raw_frame(&mut self) -> Result<Option<TouchFrame>, HalError>;
+
+    /// Time-aware poll using caller-provided monotonic `now_ns` (avoids hardware timer MMIO reads).
+    fn poll_raw_frame_at(&mut self, _now_ns: u64) -> Result<Option<TouchFrame>, HalError> {
+        self.poll_raw_frame()
+    }
 }
 
 // -----------------------------------------------------------------------------

@@ -19,9 +19,11 @@ pub struct StmFts4TouchHw {
     is_clone: bool,
     chip_id: u16,
     fw_ver: u16,
-    last_poll_us: u32,
+    has_polled: bool,
+    last_i2c_poll_ns: u64,
     active_contacts: [Option<TouchPoint>; MAX_TOUCH_POINTS],
     had_active_contact: bool,
+    pending_frame: Option<TouchFrame>,
 }
 
 impl DriverMeta for StmFts4TouchHw {
@@ -39,9 +41,11 @@ impl StmFts4TouchHw {
             is_clone: false,
             chip_id: 0,
             fw_ver: 0,
-            last_poll_us: 0,
+            has_polled: false,
+            last_i2c_poll_ns: 0,
             active_contacts: [None; MAX_TOUCH_POINTS],
             had_active_contact: false,
+            pending_frame: None,
         }
     }
 
@@ -69,47 +73,8 @@ impl StmFts4TouchHw {
         fts4_decode_event(raw)
     }
 
-    fn now_us(&self) -> Option<u32> {
-        self.aux
-            .timer_base
-            .map(|b| MmioRegion::new(b).read32(TMRUS_CNTR_1US_OFF))
-    }
-
     fn usleep(&self, us: u32) {
-        if let Some(tbase) = self.aux.timer_base {
-            let t = MmioRegion::new(tbase);
-            let start = t.read32(TMRUS_CNTR_1US_OFF);
-            let mut ticked = false;
-            let mut spins = 0u32;
-            let limit = us.saturating_mul(512).saturating_add(16_384);
-            while t.read32(TMRUS_CNTR_1US_OFF).wrapping_sub(start) < us {
-                if t.read32(TMRUS_CNTR_1US_OFF) != start {
-                    ticked = true;
-                }
-                spins = spins.wrapping_add(1);
-                if (!ticked && spins >= 8_000) || spins >= limit {
-                    break;
-                }
-                core::hint::spin_loop();
-            }
-        } else {
-            for _ in 0..us.min(200) {
-                core::hint::spin_loop();
-            }
-        }
-    }
-
-    fn set_reset_pin(&self, high: bool) {
-        if let Some(gbase) = self.aux.gpio_base {
-            let g = MmioRegion::new(gbase);
-            g.write32(GPIO_J_CNF, g.read32(GPIO_J_CNF) | GPIO_J7_BIT);
-            let out = g.read32(GPIO_J_OUT);
-            g.write32(
-                GPIO_J_OUT,
-                if high { out | GPIO_J7_BIT } else { out & !GPIO_J7_BIT },
-            );
-            g.write32(GPIO_J_OE, g.read32(GPIO_J_OE) | GPIO_J7_BIT);
-        }
+        self.aux.usleep(us);
     }
 
     /// Runs the complete Switch 1 cold-boot touch power, pinmux, I2C3 clock, reset,
@@ -123,7 +88,8 @@ impl StmFts4TouchHw {
         if let Some(pbase) = self.aux.pinmux_base {
             MmioRegion::new(pbase).write32(PINMUX_DAP4_SCLK, PINMUX_PULL_DOWN | 1);
         }
-        self.set_reset_pin(false);
+        self.aux.configure_touch_int_input();
+        self.aux.set_reset_pin(false);
         self.usleep(20);
 
         if let Some(i2c5_base) = self.aux.pmic_i2c5_base {
@@ -156,7 +122,7 @@ impl StmFts4TouchHw {
 
         self.i2c.init_tegra210()?;
         self.usleep(1_000);
-        self.set_reset_pin(true);
+        self.aux.set_reset_pin(true);
         self.usleep(10_000);
         let _ = self.wait_controller_ready(20);
 
@@ -297,15 +263,12 @@ impl StmFts4TouchHw {
         self.had_active_contact = frame.count > 0;
         Some(frame)
     }
-}
 
-impl TouchControllerHw for StmFts4TouchHw {
-    const I2C_ADDR: u8 = FTS4_I2C_ADDR;
-    const MAX_X: u16 = 1279;
-    const MAX_Y: u16 = 719;
-    const MAX_POINTS: usize = MAX_TOUCH_POINTS;
-
-    fn poll_raw_frame(&mut self) -> Result<Option<TouchFrame>, HalError> {
+    /// Time-aware `GPIO_PX1` interrupt-gated multi-event FIFO poll using monotonic `now_ns`.
+    pub fn poll_with_time(&mut self, now_ns: u64) -> Result<Option<TouchFrame>, HalError> {
+        if let Some(pending) = self.pending_frame.take() {
+            return Ok(Some(pending));
+        }
         if !self.i2c.is_hw_present() {
             return Ok(None);
         }
@@ -315,26 +278,69 @@ impl TouchControllerHw for StmFts4TouchHw {
         if !self.online {
             return Ok(None);
         }
-        if let Some(now) = self.now_us() {
-            if now.wrapping_sub(self.last_poll_us) < POLL_MIN_INTERVAL_US {
+
+        let irq_asserted = self.aux.touch_int_asserted();
+        if self.aux.gpio_base.is_some() && !irq_asserted && !self.had_active_contact {
+            if !self.has_polled {
+                self.has_polled = true;
+                self.last_i2c_poll_ns = now_ns;
                 return Ok(None);
             }
-            self.last_poll_us = now;
+            if now_ns.saturating_sub(self.last_i2c_poll_ns) < IDLE_SAFETY_FALLBACK_NS {
+                return Ok(None);
+            }
+        }
+        if !irq_asserted
+            && self.has_polled
+            && now_ns.saturating_sub(self.last_i2c_poll_ns) < POLL_MIN_INTERVAL_NS
+        {
+            return Ok(None);
         }
 
-        let cmd = if !self.is_clone {
-            FTS4_CMD_LATEST_EVENT
-        } else {
-            FTS4_CMD_READ_ONE_EVENT
-        };
-        let mut raw = [0u8; 8];
-        if self.i2c.write_read(FTS4_I2C_ADDR, &[cmd], &mut raw).is_err() {
-            return Ok(None);
+        self.has_polled = true;
+        self.last_i2c_poll_ns = now_ns;
+
+        let mut latest_frame: Option<TouchFrame> = None;
+        for _ in 0..FTS4_MAX_FIFO_DRAIN {
+            let mut raw = [0u8; 8];
+            if self
+                .i2c
+                .write_read(FTS4_I2C_ADDR, &[FTS4_CMD_READ_ONE_EVENT], &mut raw)
+                .is_err()
+            {
+                break;
+            }
+            if (raw[0] & 0x0F) == FTS4_EV_NO_EVENT {
+                break;
+            }
+            let decoded = fts4_decode_event(&raw);
+            if let Some(frame) = self.apply_event(decoded) {
+                if matches!(decoded, Fts4DecodedEvent::Leave { .. })
+                    && latest_frame.is_some_and(|prev| prev.count > 0)
+                {
+                    self.pending_frame = Some(frame);
+                    break;
+                }
+                latest_frame = Some(frame);
+            }
         }
-        if (raw[0] & 0x0F) == FTS4_EV_NO_EVENT {
-            return Ok(None);
-        }
-        Ok(self.apply_event(fts4_decode_event(&raw)))
+        Ok(latest_frame)
+    }
+}
+
+impl TouchControllerHw for StmFts4TouchHw {
+    const I2C_ADDR: u8 = FTS4_I2C_ADDR;
+    const MAX_X: u16 = 1279;
+    const MAX_Y: u16 = 719;
+    const MAX_POINTS: usize = MAX_TOUCH_POINTS;
+
+    fn poll_raw_frame(&mut self) -> Result<Option<TouchFrame>, HalError> {
+        let synthetic_ns = self.last_i2c_poll_ns.saturating_add(POLL_MIN_INTERVAL_NS);
+        self.poll_with_time(synthetic_ns)
+    }
+
+    fn poll_raw_frame_at(&mut self, now_ns: u64) -> Result<Option<TouchFrame>, HalError> {
+        self.poll_with_time(now_ns)
     }
 }
 
