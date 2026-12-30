@@ -32,7 +32,8 @@ impl DriverEmitter for DisplayCamEmitter {
 
         let early_fb_log =
             manifest.boot.early_fb_log_enabled() && (has_gop || display_leaf.is_some());
-        let fb_rot_deg = manifest.boot.display.rotation_deg;
+        let fb_rot_deg = manifest.boot.display.rotation_deg % 360;
+        plan.display_rotation_deg = fb_rot_deg;
 
         plan.add_inventory_const("HAS_VIRTIO_GPU", has_virtio_gpu);
         plan.add_inventory_const("HAS_EARLY_FB_LOG", early_fb_log);
@@ -50,8 +51,9 @@ impl DriverEmitter for DisplayCamEmitter {
                  preserve_existing: false, draw_header: true }}));"
             ));
             plan.add_field("pub gop0: Option<drv_uefi_gop::GopConsole>,", "gop0,");
-            plan.console_write_stmts
-                .push("if let Some(ref mut gop) = self.gop0 { gop.write_str(s); }".into());
+            plan.console_write_stmts.push(
+                "if kernel_hal::boot_log::is_early_fb_active() { if let Some(ref mut gop) = self.gop0 { gop.write_str(s); } }".into(),
+            );
             plan.has_fb_console = true;
         }
 

@@ -1,4 +1,5 @@
 use super::layers::composite_scatter_gather_layer;
+use super::scanout::present_backbuf_rect_to_front;
 use super::submit::vmo_backing_linear_ok;
 use crate::mm::frame::BitmapFrameAllocator;
 use crate::state::{ActiveSyscallState, MAX_GFX_LAYERS, union_damage};
@@ -269,16 +270,7 @@ fn composite_flush(
                     }
                 }
             }
-            let mut front = HardwareSurface::new(
-                fb_virt as *mut u32,
-                info.fb_phys,
-                info.width,
-                info.height,
-                info.stride_pixels,
-                info.is_bgr != 0,
-            );
-            back.blit_rect_to(&mut front, dx0, dy0, dw, dh);
-            front.draw_arrow_cursor(cx, cy);
+            present_backbuf_rect_to_front(st, dx0, dy0, dw, dh, Some((cx, cy)));
             st.gfx_cursor_pos = Some((cx, cy));
             if let Some((ref mut vgpu, res_id)) = st.virtio_gpu {
                 let _ = vgpu.flush_2d(res_id, dx0, dy0, dw, dh);
@@ -299,36 +291,18 @@ fn composite_flush(
 pub(super) fn handle_cursor_move(st: &mut ActiveSyscallState, cmd: &LoomGfxCmd) {
     let info = st.gfx_info;
     let fb_virt = st.gfx_fb_virt;
-    let back_virt = st.gfx_backbuf_virt;
     let nx = cmd.x.min(info.width.saturating_sub(1));
     let ny = cmd.y.min(info.height.saturating_sub(1));
     if fb_virt == 0 || info.width == 0 || info.height == 0 {
         return;
     }
 
-    let mut front = HardwareSurface::new(
-        fb_virt as *mut u32,
-        info.fb_phys,
-        info.width,
-        info.height,
-        info.stride_pixels,
-        info.is_bgr != 0,
-    );
     let old_pos = st.gfx_cursor_pos;
-    if back_virt != 0 && back_virt != fb_virt {
-        let back = HardwareSurface::new(
-            back_virt as *mut u32,
-            info.fb_phys,
-            info.width,
-            info.height,
-            info.stride_pixels,
-            info.is_bgr != 0,
-        );
-        if let Some((ox, oy)) = old_pos {
-            back.blit_rect_to(&mut front, ox, oy, 24, 30);
-        }
+    if let Some((ox, oy)) = old_pos {
+        present_backbuf_rect_to_front(st, ox, oy, 24, 30, Some((nx, ny)));
+    } else {
+        present_backbuf_rect_to_front(st, nx, ny, 0, 0, Some((nx, ny)));
     }
-    front.draw_arrow_cursor(nx, ny);
     st.gfx_cursor_pos = Some((nx, ny));
     if let Some((ref mut vgpu, res_id)) = st.virtio_gpu {
         if let Some((ox, oy)) = old_pos {

@@ -33,6 +33,10 @@ pub trait PlatformDevices {
     fn write_console(&mut self, s: &str);
     /// Enables or disables early-boot framebuffer console mirroring (disabled on compositor handoff).
     fn set_fb_console_enabled(&mut self, _enabled: bool) {}
+    /// Hardware display panel rotation in degrees (`0`, `90`, `180`, `270`) from `[boot.display]`.
+    fn display_rotation_deg(&self) -> u16 {
+        0
+    }
     fn read_console_byte(&mut self) -> Option<u8> {
         None
     }

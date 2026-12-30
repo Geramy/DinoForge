@@ -13,15 +13,15 @@ use runtime_abi::PixelFormat;
 
 #[test]
 fn landscape_to_portrait_coordinates_match_switch1_rotation() {
-    // (lx, ly) -> (px = 719 - ly, py = lx)
-    assert_eq!(landscape_to_portrait(0, 0), (719, 0));
-    assert_eq!(landscape_to_portrait(1279, 0), (719, 1279));
-    assert_eq!(landscape_to_portrait(0, 719), (0, 0));
-    assert_eq!(landscape_to_portrait(1279, 719), (0, 1279));
-    assert_eq!(landscape_to_portrait(100, 200), (519, 100));
+    // Upright Switch 1 (USB-C at bottom, 90 deg): (lx, ly) -> (px = ly, py = 1279 - lx)
+    assert_eq!(landscape_to_portrait(0, 0), (0, 1279));
+    assert_eq!(landscape_to_portrait(1279, 0), (0, 0));
+    assert_eq!(landscape_to_portrait(0, 719), (719, 1279));
+    assert_eq!(landscape_to_portrait(1279, 719), (719, 0));
+    assert_eq!(landscape_to_portrait(100, 200), (200, 1179));
 
-    assert_eq!(landscape_pixel_index(0, 0), 719);
-    assert_eq!(landscape_pixel_index(1279, 719), 1279 * 720);
+    assert_eq!(landscape_pixel_index(0, 0), 1279 * 720);
+    assert_eq!(landscape_pixel_index(1279, 719), 719);
     assert_eq!(SWITCH_PHYS_WIDTH, 720);
     assert_eq!(SWITCH_PHYS_HEIGHT, 1280);
     assert_eq!(SWITCH_LOGICAL_WIDTH, 1280);

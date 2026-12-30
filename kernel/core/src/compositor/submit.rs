@@ -1,4 +1,5 @@
 use super::retained::{handle_cursor_move, try_handle_retained_cmd};
+use super::scanout::present_backbuf_rect_to_front;
 use crate::state::{MAX_GFX_LAYERS, SYSCALL_STATE, valid_user_range};
 use kernel_hal::Arch;
 use runtime_abi::syscall::{
@@ -184,23 +185,17 @@ pub(crate) fn handle_gfx_submit<A: Arch>(a0: u64, a1: u64, a2: u64) -> isize {
             }
         }
         if should_present {
+            let active_cursor = cursor_cmd.or(st.gfx_cursor_pos);
+            if let Some(pos) = active_cursor {
+                st.gfx_cursor_pos = Some(pos);
+            }
             if back_virt != 0 && fb_virt != 0 && back_virt != fb_virt {
-                let mut front_surf = HardwareSurface::new(
-                    fb_virt as *mut u32,
-                    info.fb_phys,
-                    info.width,
-                    info.height,
-                    info.stride_pixels,
-                    info.is_bgr != 0,
-                );
-                draw_surf.blit_to(&mut front_surf);
-                if let Some((cx, cy)) = cursor_cmd.or(st.gfx_cursor_pos) {
-                    front_surf.draw_arrow_cursor(cx, cy);
-                    st.gfx_cursor_pos = Some((cx, cy));
+                present_backbuf_rect_to_front(&st, 0, 0, info.width, info.height, active_cursor);
+            } else {
+                kernel_hal::boot_log::set_early_fb_active(false);
+                if let Some((cx, cy)) = cursor_cmd {
+                    draw_surf.draw_arrow_cursor(cx, cy);
                 }
-            } else if let Some((cx, cy)) = cursor_cmd {
-                draw_surf.draw_arrow_cursor(cx, cy);
-                st.gfx_cursor_pos = Some((cx, cy));
             }
             if let Some((ref mut vgpu, res_id)) = st.virtio_gpu {
                 let _ = vgpu.flush_2d(res_id, 0, 0, info.width, info.height);

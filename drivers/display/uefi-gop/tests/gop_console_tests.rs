@@ -3,7 +3,7 @@ use drv_uefi_gop::{FbRotation, GopConsoleConfig, new_console_with_config};
 use runtime_abi::{FramebufferInfo, PixelFormat};
 
 #[test]
-fn switch1_deg270_rotation_maps_landscape_to_portrait_and_respects_enable_toggle() {
+fn switch1_deg90_rotation_maps_upright_landscape_to_portrait_and_respects_enable_toggle() {
     let (phys_w, phys_h) = (720u32, 1280u32);
     let mut pixels = vec![0u32; (phys_w * phys_h) as usize];
     let fb = FramebufferInfo {
@@ -20,7 +20,7 @@ fn switch1_deg270_rotation_maps_landscape_to_portrait_and_respects_enable_toggle
         fb,
         GopConsoleConfig {
             bg_rgb: 0x000B_1020,
-            rotation: FbRotation::from_degrees(270),
+            rotation: FbRotation::from_degrees(90),
             preserve_existing: false,
             draw_header: true,
         },
@@ -29,11 +29,11 @@ fn switch1_deg270_rotation_maps_landscape_to_portrait_and_respects_enable_toggle
     assert_eq!(con.hw.logical_height(), 720);
     assert!(con.hw.is_enabled());
 
-    // Header bar (ly = 0..44, lx = 0..1280) maps under Deg270 to px = 719 - ly, py = lx
-    let header_px = (phys_w - 1) as usize; // ly = 0 -> px = 719, py = 0
-    assert_eq!(pixels[header_px], 0x0010_2340);
-    // Body background (ly = 100 -> px = 619, py = 0)
-    assert_eq!(pixels[(phys_w - 1 - 100) as usize], 0x000B_1020);
+    // Upright Switch 1 (Deg90): (lx = 0, ly = 0) -> (px = 0, py = 1279)
+    let top_left_idx = ((phys_h - 1) * phys_w) as usize;
+    assert_eq!(pixels[top_left_idx], 0x0010_2340);
+    // Body background (lx = 0, ly = 100 -> px = 100, py = 1279)
+    assert_eq!(pixels[top_left_idx + 100], 0x000B_1020);
 
     let _ = con.write_str("[kernel] Switch 1 early LCD log online\n");
     let lit_after_log = pixels.iter().filter(|&&p| p == 0x00E2_F3FF).count();

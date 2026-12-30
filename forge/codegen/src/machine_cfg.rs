@@ -285,6 +285,13 @@ fn write_platform_devices_impl(out: &mut String, plan: &MachineEmitPlan) -> Resu
              \x20   }}"
         )?;
     }
+    if plan.display_rotation_deg != 0 {
+        writeln!(
+            out,
+            "\n    fn display_rotation_deg(&self) -> u16 {{\n        {}\n    }}",
+            plan.display_rotation_deg
+        )?;
+    }
 
     if plan.has_console_read {
         writeln!(out, "\n    fn read_console_byte(&mut self) -> Option<u8> {{\n        self.serial0.hw.try_read_byte()\n    }}")?;

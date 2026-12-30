@@ -543,15 +543,16 @@ fn platform_early_fb_log_setting_gates_gop_console_and_rotation() {
     let tmp = unique_tmp_dir("early_fb_log");
     let default_user = DefaultUserConfig::new(1000, "admin");
 
-    // 1. Switch 1: early_fb_log = true + rotation_deg = 270 -> rotated landscape early FB console
+    // 1. Switch 1: early_fb_log = true + rotation_deg = 90 -> upright landscape early FB console
     let sw1 = MachineManifest::load(&root.join("forge/profiles/nintendo-switch-1.toml")).unwrap();
     assert!(sw1.boot.early_fb_log_enabled());
-    assert_eq!(sw1.boot.display.rotation_deg, 270);
+    assert_eq!(sw1.boot.display.rotation_deg, 90);
     let sw1_gen = generate_with_user(&sw1, &root, &tmp.join("sw1"), &default_user).unwrap();
     let sw1_lib = fs::read_to_string(sw1_gen.machine_cfg_dir.join("src/lib.rs")).unwrap();
     assert!(sw1_lib.contains("pub const HAS_EARLY_FB_LOG: bool = true;"));
-    assert!(sw1_lib.contains("FbRotation::from_degrees(270)"));
+    assert!(sw1_lib.contains("FbRotation::from_degrees(90)"));
     assert!(sw1_lib.contains("fn set_fb_console_enabled(&mut self, enabled: bool)"));
+    assert!(sw1_lib.contains("fn display_rotation_deg(&self) -> u16"));
     assert!(sw1_lib.contains("gop.write_str(s);"));
 
     // 2. Explicit platform opt-out: early_fb_log = false strips gop0 and drv-uefi-gop cleanly

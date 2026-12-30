@@ -102,6 +102,18 @@ impl BootLogLock {
 }
 
 static KERNEL_BOOT_LOG: BootLogLock = BootLogLock::new();
+static EARLY_FB_CONSOLE_ACTIVE: AtomicBool = AtomicBool::new(true);
+
+/// Enables or disables early-kernel framebuffer console mirroring (silenced on first UI present).
+pub fn set_early_fb_active(active: bool) {
+    EARLY_FB_CONSOLE_ACTIVE.store(active, Ordering::Release);
+}
+
+/// Returns whether early-kernel framebuffer console mirroring is currently active.
+#[inline]
+pub fn is_early_fb_active() -> bool {
+    EARLY_FB_CONSOLE_ACTIVE.load(Ordering::Acquire)
+}
 
 /// Imports early bootloader bytes (BPMP Stage-0 / Stage-1 / UEFI) once before kernel logs.
 ///

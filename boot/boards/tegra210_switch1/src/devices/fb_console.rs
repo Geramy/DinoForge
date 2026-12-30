@@ -2,7 +2,7 @@
 //!
 //! Renders landscape `1280×720` text onto the physical `720×1280` portrait `DC0` Window A
 //! linear pitch framebuffer (`0xC000_0000`, BGRA32 `0xAARRGGBB`) using standard Switch 1
-//! rotation: `(lx, ly) -> (px = 719 - ly, py = lx)`.
+//! rotation: `(lx, ly) -> (px = ly, py = 1279 - lx)`.
 
 use crate::devices::fb_font::{FONT_H, FONT_W, glyph_8x8};
 use core::ptr::{read_volatile, write_volatile};
@@ -27,7 +27,7 @@ const TEXT_TOP_Y_PX: usize = HEADER_HEIGHT_PX + 12;
 /// Maps landscape `(lx, ly)` in `0..1280 × 0..720` to physical portrait `(px, py)` in `0..720 × 0..1280`.
 #[inline]
 pub const fn landscape_to_portrait(lx: usize, ly: usize) -> (usize, usize) {
-    (SWITCH_PHYS_WIDTH - 1 - ly, lx)
+    (ly, SWITCH_PHYS_HEIGHT - 1 - lx)
 }
 
 /// Maps landscape `(lx, ly)` to the flat `u32` pixel index inside the `720×1280` framebuffer.
@@ -104,7 +104,7 @@ impl FbConsole {
         }
         let idx = landscape_pixel_index(lx, ly);
         unsafe { write_volatile(self.fb_base.add(idx), color) };
-        self.mark_dirty_py(lx);
+        self.mark_dirty_py(SWITCH_PHYS_HEIGHT - 1 - lx);
     }
 
     pub fn fill_rect(&mut self, lx: usize, ly: usize, w: usize, h: usize, color: u32) {
@@ -112,12 +112,12 @@ impl FbConsole {
         let x1 = lx.saturating_add(w).min(SWITCH_LOGICAL_WIDTH);
         let y1 = ly.saturating_add(h).min(SWITCH_LOGICAL_HEIGHT);
         for x in lx..x1 {
-            let row_base = x * SWITCH_PHYS_WIDTH;
+            let py = SWITCH_PHYS_HEIGHT - 1 - x;
+            let row_base = py * SWITCH_PHYS_WIDTH;
             for y in ly..y1 {
-                let px = SWITCH_PHYS_WIDTH - 1 - y;
-                unsafe { write_volatile(self.fb_base.add(row_base + px), color) };
+                unsafe { write_volatile(self.fb_base.add(row_base + y), color) };
             }
-            self.mark_dirty_py(x);
+            self.mark_dirty_py(py);
         }
     }
 
@@ -189,24 +189,22 @@ impl FbConsole {
         if self.fb_base.is_null() { return; }
         let cell_h = FONT_H * self.scale;
         let bottom_y = TEXT_TOP_Y_PX + self.rows * cell_h;
-        // Shift each landscape column (physical row py = lx) upward by `cell_h` pixels.
+        // Shift each landscape column (physical row py = 1279 - lx) upward by `cell_h` pixels.
         for lx in MARGIN_X_PX..(SWITCH_LOGICAL_WIDTH - MARGIN_X_PX) {
-            let row_base = lx * SWITCH_PHYS_WIDTH;
+            let py = SWITCH_PHYS_HEIGHT - 1 - lx;
+            let row_base = py * SWITCH_PHYS_WIDTH;
             for ly in TEXT_TOP_Y_PX..(bottom_y - cell_h) {
-                let src_px = SWITCH_PHYS_WIDTH - 1 - (ly + cell_h);
-                let dst_px = SWITCH_PHYS_WIDTH - 1 - ly;
                 unsafe {
-                    let px = read_volatile(self.fb_base.add(row_base + src_px));
-                    write_volatile(self.fb_base.add(row_base + dst_px), px);
+                    let px = read_volatile(self.fb_base.add(row_base + ly + cell_h));
+                    write_volatile(self.fb_base.add(row_base + ly), px);
                 }
             }
             for ly in (bottom_y - cell_h)..bottom_y {
-                let dst_px = SWITCH_PHYS_WIDTH - 1 - ly;
-                unsafe { write_volatile(self.fb_base.add(row_base + dst_px), self.bg) };
+                unsafe { write_volatile(self.fb_base.add(row_base + ly), self.bg) };
             }
         }
         self.dirty_min_py = MARGIN_X_PX;
-        self.dirty_max_py = SWITCH_LOGICAL_WIDTH - MARGIN_X_PX;
+        self.dirty_max_py = SWITCH_PHYS_HEIGHT - MARGIN_X_PX;
     }
 
     fn newline(&mut self) {

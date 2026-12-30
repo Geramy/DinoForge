@@ -231,7 +231,7 @@ pub fn bringup_pmic(soc_rev: SocRevision) -> Result<(), &'static str> {
     i2c_write_reg(i2c_base, addr, 0x04, 0x40)?; // CNFGBBC: resistor 1K, charger off
     i2c_write_reg(i2c_base, addr, 0x41, 0x58)?; // ONOFFCNFG1: 6s forced shutdown
     i2c_write_reg(i2c_base, addr, 0x22, 0x05)?; // SD_CFG2: ROVS_EN_SD0 | RSVD (disable SD1 remote sense)
-    mmio_write32(pmc + 0x298, mmio_read32(pmc + 0x298) & !1); // PMC_SCRATCH190: clear WDT_DURING_BR
+    mmio_write32(pmc + 0x818, mmio_read32(pmc + 0x818) & !1); // PMC_SCRATCH190: clear WDT_DURING_BR
 
     if is_t210 {
         for &(reg, val) in &[

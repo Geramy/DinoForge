@@ -287,8 +287,8 @@ fn fill_rect(fb: u32, lx: usize, ly: usize, w: usize, h: usize, color: u32) {
     let ptr = fb as *mut u32;
     let (x1, y1) = ((lx + w).min(LOG_W), (ly + h).min(LOG_H));
     for x in lx..x1 {
-        let base = x * PHYS_W;
-        for y in ly..y1 { unsafe { write_volatile(ptr.add(base + (PHYS_W - 1 - y)), color) }; }
+        let base = (PHYS_H - 1 - x) * PHYS_W;
+        for y in ly..y1 { unsafe { write_volatile(ptr.add(base + y), color) }; }
     }
 }
 
@@ -302,9 +302,9 @@ fn draw_char(fb: u32, lx: usize, ly: usize, ch: u8, fg: u32, bg: u32) {
             let color = if (bits & (1 << cy)) != 0 { fg } else { bg };
             let (bx, by) = (lx + cx * 2, ly + cy * 2);
             for dx in 0..2usize {
-                let row = (bx + dx) * PHYS_W;
+                let row = (PHYS_H - 1 - (bx + dx)) * PHYS_W;
                 for dy in 0..2usize {
-                    unsafe { write_volatile(ptr.add(row + (PHYS_W - 1 - (by + dy))), color) };
+                    unsafe { write_volatile(ptr.add(row + by + dy), color) };
                 }
             }
         }

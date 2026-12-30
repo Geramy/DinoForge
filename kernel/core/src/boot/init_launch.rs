@@ -184,9 +184,9 @@ pub(super) fn load_and_enter_init_phase<A: Arch, P: PlatformDevices>(
                     );
                 }
                 let _ = super::boot_log::flush_boot_log_mounted::<P>(devices);
-                devices.set_fb_console_enabled(false);
+                // Keep early FB console active into Ring-3 init until Loom UI presents its first frame.
                 let exit_code = unsafe { A::enter_userspace(img.entry_va, img.user_stack_top) };
-                devices.set_fb_console_enabled(true);
+                kernel_hal::boot_log::set_early_fb_active(true);
                 let (caps_total, reclaimed_total) = {
                     let st = SYSCALL_STATE.lock();
                     (st.caps.count(), st.reclaimed_frames_total)

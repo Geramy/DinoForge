@@ -89,6 +89,7 @@ pub struct MachineEmitPlan {
     pub console_write_stmts: Vec<String>,
     pub has_console_read: bool,
     pub has_fb_console: bool,
+    pub display_rotation_deg: u16,
     pub has_power_device: bool,
 }
 
