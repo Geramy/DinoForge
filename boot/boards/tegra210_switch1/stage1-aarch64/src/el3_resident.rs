@@ -73,23 +73,20 @@ fn cpu_on(target_mpidr: u64, entry: u64, context: u64) -> i64 {
         return INVALID_PARAMETERS;
     }
     let slot = &AP_SLOTS[id];
-    match slot
-        .state
-        .compare_exchange(OFF, PENDING, Ordering::AcqRel, Ordering::Acquire)
-    {
-        Ok(_) => {}
-        Err(ON) => return ALREADY_ON,
-        Err(_) => return ON_PENDING,
-    }
-
     while CPU_ON_LOCK
         .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
         core::hint::spin_loop();
     }
+    let state = slot.state.load(Ordering::Acquire);
+    if state != OFF {
+        CPU_ON_LOCK.store(0, Ordering::Release);
+        return if state == ON { ALREADY_ON } else { ON_PENDING };
+    }
     slot.entry.store(entry, Ordering::Relaxed);
-    slot.context.store(context, Ordering::Release);
+    slot.context.store(context, Ordering::Relaxed);
+    slot.state.store(PENDING, Ordering::Release);
     unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
 
     // QEMU and Tegra210 sample the common AA64 vector when an AP leaves reset.
