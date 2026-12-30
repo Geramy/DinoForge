@@ -53,35 +53,50 @@ _start:
     cmp r0, r1
     beq .Lrelocated_entry
 
-    @ Overlap-safe self-relocation to 0x4001_0000
+    @ Relocate through a position-independent copier in upper IRAM. Copying
+    @ directly from this entry would overwrite the executing loop when a
+    @ chainloader places an overlapping image above 0x4001_0000.
     ldr r2, =_payload_size
     add r2, r2, #3
     bic r2, r2, #3
+    ldr r3, =.Lrelocated_entry
+    adr r4, .Lreloc_copier
+    adr r5, .Lreloc_copier_end
+    ldr r6, =0x4003FF00             @ above the 0x4003F000 stack top
+    mov r7, r6
+.Lstage_copier:
+    ldr r8, [r4], #4
+    str r8, [r7], #4
+    cmp r4, r5
+    blo .Lstage_copier
+    bx r6
+
+    @ No literal loads or absolute branches in this copied range.
+.Lreloc_copier:
     cmp r0, r1
     blo .Lcopy_backward
 
-    @ src > dst: copy forward
-    add r2, r1, r2
-.Lcopy_fwd_loop:
-    ldr r3, [r0], #4
-    str r3, [r1], #4
-    cmp r1, r2
-    blo .Lcopy_fwd_loop
-    b .Ljump_relocated
+    @ Source above destination: copy toward increasing addresses.
+    add r8, r1, r2
+.Lcopy_forward_loop:
+    ldr r4, [r0], #4
+    str r4, [r1], #4
+    cmp r1, r8
+    blo .Lcopy_forward_loop
+    bx r3
 
 .Lcopy_backward:
-    @ src < dst: copy backward to preserve overlapping tail
+    @ Source below destination: copy toward decreasing addresses.
+    mov r8, r1
     add r0, r0, r2
     add r1, r1, r2
-    ldr r4, =_payload_start
-.Lcopy_bwd_loop:
-    ldr r3, [r0, #-4]!
-    str r3, [r1, #-4]!
-    cmp r1, r4
-    bhi .Lcopy_bwd_loop
-
-.Ljump_relocated:
-    ldr pc, =.Lrelocated_entry
+.Lcopy_backward_loop:
+    ldr r4, [r0, #-4]!
+    str r4, [r1, #-4]!
+    cmp r1, r8
+    bhi .Lcopy_backward_loop
+    bx r3
+.Lreloc_copier_end:
 
 .Lrelocated_entry:
     @ Zero .bss (_bss_start .. _bss_end)

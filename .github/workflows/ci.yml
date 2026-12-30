@@ -11,6 +11,39 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
+  switch1-entry-relocation:
+    name: Switch 1 BPMP Relocation Execution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust ARMv4T build tools
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: rust-src, llvm-tools-preview
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install ARM instruction emulator
+        run: python -m pip install --disable-pip-version-check unicorn==2.1.4
+
+      - name: Build and execute Stage-0 entry from overlapping load addresses
+        run: |
+          set -euo pipefail
+          cargo build -Z build-std=core \
+            --manifest-path boot/boards/tegra210_switch1/bpmp-stage0/Cargo.toml \
+            --target armv4t-none-eabi --release --target-dir target/switch1-entry
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          objcopy="$(rustc --print sysroot)/lib/rustlib/${host}/bin/llvm-objcopy"
+          "$objcopy" -O binary \
+            target/switch1-entry/armv4t-none-eabi/release/bpmp-stage0 \
+            target/switch1-entry/bpmp-stage0.bin
+          python boot/boards/tegra210_switch1/bpmp-stage0/tests/entry_relocation.py \
+            target/switch1-entry/bpmp-stage0.bin
+
   forge-and-hygiene:
     name: Forge Workspace Tests & Hygiene Audit
     runs-on: ubuntu-latest
