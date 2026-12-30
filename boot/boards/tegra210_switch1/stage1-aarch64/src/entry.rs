@@ -33,6 +33,15 @@ global_asm!(
     // --- EL3 -> EL2h drop (Cortex-A57 reset vector after BPMP release) ---
     ".L_from_el3:",
     "    mov x19, xzr",                   // BPMP reset vector does not supply a valid FDT in x0
+    "    adrp x1, __el3_vectors",
+    "    add x1, x1, :lo12:__el3_vectors",
+    "    msr vbar_el3, x1",              // Keep a resident SMC endpoint after entering EL1
+    "    adrp x1, __el3_stacks",
+    "    add x1, x1, :lo12:__el3_stacks",
+    "    add x1, x1, #1, lsl #12",      // Core 0's 4 KiB EL3 stack top
+    "    msr spsel, #1",
+    "    mov sp, x1",
+    "    isb",
     "    mrs x1, cntfrq_el0",
     "    cbnz x1, .L_cntfrq_ok",
     "    movz x1, #0xF800",                // 19,200,000 Hz = 0x0124_F800 (Tegra210 OSC)

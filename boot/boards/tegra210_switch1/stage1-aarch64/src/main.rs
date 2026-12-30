@@ -11,6 +11,7 @@
 extern crate alloc;
 
 mod alloc_bump;
+mod el3_resident;
 mod entry;
 mod handoff;
 mod profiles;

@@ -29,6 +29,25 @@ pub const PSCI_RET_ALREADY_ON: i64 = -4;
 pub const TEGRA210_CNTFRQ_HZ: u64 = 19_200_000;
 pub const TEGRA210_CORES: usize = 4;
 
+/// Decodes a Tegra210 PSCI target encoded from MPIDR affinity fields.
+pub const fn psci_core_id(target_affinity: u64) -> Option<usize> {
+    let core = (target_affinity & 0xff) as usize;
+    if target_affinity & !0xff == 0 && core < TEGRA210_CORES {
+        Some(core)
+    } else {
+        None
+    }
+}
+
+/// PSCI 1.0 permits implementations to report only core-level affinity.
+pub const fn psci_affinity_core_id(target_affinity: u64, lowest_level: u64) -> Option<usize> {
+    if lowest_level == 0 {
+        psci_core_id(target_affinity)
+    } else {
+        None
+    }
+}
+
 /// Core lifecycle state tracked by the resident EL3 PSCI state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -211,14 +230,9 @@ impl PsciController {
                 self.cores[target].state = PsciCoreState::On;
                 PSCI_RET_SUCCESS
             }
-            PSCI_AFFINITY_INFO_64 => {
-                let target = (arg1 & 0xFF) as usize;
-                if target >= TEGRA210_CORES {
-                    PSCI_RET_INVALID_PARAMETERS
-                } else {
-                    self.cores[target].state as i64
-                }
-            }
+            PSCI_AFFINITY_INFO_64 => psci_affinity_core_id(arg1, arg2)
+                .map(|target| self.cores[target].state as i64)
+                .unwrap_or(PSCI_RET_INVALID_PARAMETERS),
             PSCI_CPU_OFF => PSCI_RET_SUCCESS,
             PSCI_CPU_SUSPEND_64 => PSCI_RET_NOT_SUPPORTED,
             PSCI_SYSTEM_RESET => {
