@@ -15,6 +15,7 @@ const APB_MISC_GP_HIDREV: u32 = 0x7000_0804;
 const APB_MISC_GP_ASDBGREG: u32 = 0x7000_0810;
 const APB_MISC_GP_SDMMC1_CLK_LPBK_CONTROL: u32 = 0x7000_08D4;
 const APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL: u32 = 0x7000_0A98;
+const APB_MISC_GP_VGPIO_GPIO_MUX_SEL: u32 = 0x7000_0B74;
 const FUSE_SKU_INFO: u32 = 0x7000_F910;
 const UART_A_BASE: u32 = 0x7000_6000;
 const SYSCTR0_BASE: u32 = 0x700F_0000;
@@ -266,7 +267,7 @@ pub fn bringup_sdmmc1_pins_power_and_clocks(soc_rev: SocRevision) -> Result<(), 
             mmio_write32(pbase + off, if is_b01 { 0x3048 } else { 0x2048 });
         }
         mmio_write32(pbase + 0x280, 0x004A); // GPIO_Z1 card detect (active-low)
-        mmio_write32(0x7000_0814, 0); // APB_MISC_GP_VGPIO_GPIO_MUX_SEL
+        mmio_write32(APB_MISC_GP_VGPIO_GPIO_MUX_SEL, 0);
         if BOOT_CFG.gpio_base != 0 {
             let gbase = BOOT_CFG.gpio_base as u32;
             mmio_write32(gbase + 0x300, mmio_read32(gbase + 0x300) & !0x3F); // PM0..5 -> SFIO
