@@ -371,6 +371,18 @@ pub fn init_and_banner(fb_phys: u32) {
 /// Renders ASCII status text onto the landscape `1280×720` framebuffer console.
 pub fn puts(s: &str) { puts_colored(s, FG_WHITE); }
 
+/// Renders an 8-digit uppercase hex value onto the LCD boot console.
+pub fn put_hex32(val: u32) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut buf = [0u8; 8];
+    for i in 0..8usize {
+        buf[i] = HEX[((val >> ((7 - i) * 4)) & 0xF) as usize];
+    }
+    if let Ok(s) = core::str::from_utf8(&buf) {
+        puts_colored(s, FG_YELLOW);
+    }
+}
+
 /// Paints a bright-red fatal banner and prints the failure stage + reason on screen.
 pub fn fatal_banner(stage: &str, err: &str) {
     let fb = unsafe { ACTIVE_FB };

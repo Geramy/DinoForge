@@ -8,7 +8,7 @@ use crate::devices::sdmmc::{SdhciBus, TegraSdmmc};
 
 // CAR_CLK_SOURCE_SDMMC1 (0x150) dividers from PLLP_OUT0 (408 MHz): f = 408 / ((div + 2) / 2)
 pub const CAR_CLK_SRC_SDMMC1_DS25: u32 = 0x0000_001F; // 408 / 16.5 = 24.727 MHz
-pub const CAR_CLK_SRC_SDMMC1_HS50: u32 = 0x0000_000E; // 408 / 8.0  = 51.0 MHz
+pub const CAR_CLK_SRC_SDMMC1_HS50: u32 = 0x0000_000F; // 408 / 8.5  = 48.0 MHz (<= 50 MHz SD HS spec)
 pub const CAR_CLK_SRC_SDMMC1_SDR50: u32 = 0x0000_0006; // 408 / 4.0  = 102.0 MHz
 pub const CAR_CLK_SRC_SDMMC1_SDR104: u32 = 0x0000_0002; // 408 / 2.0  = 204.0 MHz
 
@@ -40,7 +40,7 @@ impl SdmmcSpeedMode {
     pub const fn khz(self) -> u32 {
         match self {
             Self::DefaultSpeed25 => 24_728,
-            Self::HighSpeed50 | Self::UhsSdr25 => 51_000,
+            Self::HighSpeed50 | Self::UhsSdr25 => 48_000,
             Self::UhsSdr50 => 102_000,
             Self::UhsSdr104 => 204_000,
         }

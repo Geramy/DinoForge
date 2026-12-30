@@ -43,7 +43,6 @@ const CAR_CLK_SOURCE_UARTA: u32 = 0x178;
 const CAR_CLK_SOURCE_EMC: u32 = 0x19C;
 const CAR_CLK_ENB_X_SET: u32 = 0x284;
 const CAR_CLK_ENB_Y_SET: u32 = 0x29C;
-const CAR_RST_DEV_Y_SET: u32 = 0x2A8;
 const CAR_RST_DEV_L_SET: u32 = 0x300;
 const CAR_RST_DEV_H_SET: u32 = 0x308;
 const CAR_CLK_ENB_L_SET: u32 = 0x320;
@@ -74,7 +73,6 @@ const PMC_STRAPPING_OPT_A: u32 = 0x464;
 const PMC_SDMMC1_IO_RAIL_BIT: u32 = 1 << 12;
 const MAX77620_REG_LDO2_CFG: u8 = 0x27;
 const MAX77620_LDO2_3V3_ENABLE: u8 = 0xF2;
-const PINMUX_SCHMT: u32 = 1 << 12;
 
 // Profile-generated `BOOT_CFG`, `RAM_PROFILES`, and POD schema (`build.rs` / `DINOFORGE_BOOT_CFG_RS`)
 include!(concat!(env!("OUT_DIR"), "/boot_cfg_gen.rs"));
@@ -256,39 +254,58 @@ pub fn bringup_pmic(soc_rev: SocRevision) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Powers SDMMC1 (`GPIO_E4` + 10ms settle + `LDO2` 3.3V + PMC rail + loopback + slew) and enables clocks.
+/// Powers SDMMC1 (`GPIO_E4` + settle + `LDO2` 3.3V + PMC rail + loopback + slew) and enables clocks.
 pub fn bringup_sdmmc1_pins_power_and_clocks(soc_rev: SocRevision) -> Result<(), &'static str> {
     let (pmc, car, is_b01) = (BOOT_CFG.pmc_base as u32, BOOT_CFG.car_base as u32, soc_rev == SocRevision::T210B01);
     mmio_write32(APB_MISC_GP_SDMMC1_CLK_LPBK_CONTROL, 1);
-    if is_b01 && BOOT_CFG.pinmux_base != 0 {
+    if BOOT_CFG.pinmux_base != 0 {
         let pbase = BOOT_CFG.pinmux_base as u32;
-        for off in [0x00u32, 0x04, 0x08, 0x0C, 0x10, 0x14] {
-            mmio_write32(pbase + off, mmio_read32(pbase + off) | PINMUX_SCHMT);
+        mmio_write32(pbase + 0x0B4, 0x0006); // DMIC3_CLK -> GPIO_E4 (SDMMC1_PWR)
+        mmio_write32(pbase + 0x000, if is_b01 { 0x3040 } else { 0x2044 });
+        for off in [0x04u32, 0x08, 0x0C, 0x10, 0x14] {
+            mmio_write32(pbase + off, if is_b01 { 0x3048 } else { 0x2048 });
+        }
+        mmio_write32(pbase + 0x280, 0x004A); // GPIO_Z1 card detect (active-low)
+        mmio_write32(0x7000_0814, 0); // APB_MISC_GP_VGPIO_GPIO_MUX_SEL
+        if BOOT_CFG.gpio_base != 0 {
+            let gbase = BOOT_CFG.gpio_base as u32;
+            mmio_write32(gbase + 0x300, mmio_read32(gbase + 0x300) & !0x3F); // PM0..5 -> SFIO
+            gpio_apply(gbase, 0x600, 0x04, 1, false, false);
         }
     }
+    // Keep SDMMC1 pads isolated while powering up card VDD (GPIO_E4) + IO rail (LDO2 3.3V)
     mmio_write32(pmc + PMC_NO_IOPOWER, mmio_read32(pmc + PMC_NO_IOPOWER) | PMC_SDMMC1_IO_RAIL_BIT);
-    usleep(1000);
-    mmio_write32(pmc + PMC_NO_IOPOWER, mmio_read32(pmc + PMC_NO_IOPOWER) & !PMC_SDMMC1_IO_RAIL_BIT);
-    let _ = mmio_read32(pmc + PMC_NO_IOPOWER);
-
     gpio_apply(BOOT_CFG.gpio_base as u32, 0x100, 0x00, 4, true, true); // GPIO_E4 HIGH
-    usleep(10_000); // Min 3..10ms power-on settle before LDO2 & CMD0
-
+    if BOOT_CFG.pmic.enabled && BOOT_CFG.pmic_i2c_base != 0 && BOOT_CFG.pmic_addr != 0 {
+        i2c_write_reg(BOOT_CFG.pmic_i2c_base as u32, BOOT_CFG.pmic_addr, MAX77620_REG_LDO2_CFG, MAX77620_LDO2_3V3_ENABLE)?;
+    }
+    usleep(20_000); // Min 10..20ms card VDD + LDO2 3.3V power-on settle
     mmio_write32(pmc + PMC_PWR_DET, mmio_read32(pmc + PMC_PWR_DET) | PMC_SDMMC1_IO_RAIL_BIT);
     mmio_write32(pmc + PMC_PWR_DET_VAL, mmio_read32(pmc + PMC_PWR_DET_VAL) | PMC_SDMMC1_IO_RAIL_BIT);
     let _ = mmio_read32(pmc + PMC_PWR_DET_VAL);
-    if BOOT_CFG.pmic.enabled && BOOT_CFG.pmic_i2c_base != 0 && BOOT_CFG.pmic_addr != 0 {
-        i2c_write_reg(BOOT_CFG.pmic_i2c_base as u32, BOOT_CFG.pmic_addr, MAX77620_REG_LDO2_CFG, MAX77620_LDO2_3V3_ENABLE)?;
-        usleep(1000);
-    }
+    mmio_write32(pmc + PMC_NO_IOPOWER, mmio_read32(pmc + PMC_NO_IOPOWER) & !PMC_SDMMC1_IO_RAIL_BIT);
+    let _ = mmio_read32(pmc + PMC_NO_IOPOWER);
+    usleep(1000);
     if !is_b01 {
         let cur = mmio_read32(APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL);
         mmio_write32(APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL, (cur & 0x0FFF_FFFF) | 0x5000_0000);
         let _ = mmio_read32(APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL);
         usleep(1000);
     }
-    car_enable_clk(car, CAR_RST_DEV_Y_SET, CAR_CLK_ENB_Y_SET, CAR_CLK_SOURCE_SDMMC_LEGACY_TM, (4 << 29) | 66, 1 << 1);
-    car_enable_clk(car, CAR_RST_DEV_L_SET, CAR_CLK_ENB_L_SET, CAR_CLK_SOURCE_SDMMC1, 0x0000_001F, 1 << 14);
+    // Relax BPMP SCLK around SDMMC1 clock enable & hold reset >= 100 cycles (clock.c:931-949)
+    let saved_sclk = mmio_read32(car + CAR_SCLK_BURST_POLICY);
+    mmio_write32(car + CAR_SCLK_BURST_POLICY, 0x2000_4444);
+    mmio_write32(car + CAR_CLK_SOURCE_SDMMC_LEGACY_TM, (4 << 29) | 66);
+    mmio_write32(car + CAR_CLK_ENB_Y_SET, 1 << 1);
+    mmio_write32(car + CAR_CLK_ENB_L_SET + 4, 1 << 14);
+    mmio_write32(car + CAR_RST_DEV_L_SET, 1 << 14);
+    mmio_write32(car + CAR_CLK_SOURCE_SDMMC1, 0x0000_001F); // PLLP_OUT0 / 16.5 = 24.7 MHz
+    mmio_write32(car + CAR_CLK_ENB_L_SET, 1 << 14);
+    let _ = mmio_read32(car + CAR_RST_DEV_L_SET);
+    usleep(10);
+    mmio_write32(car + CAR_RST_DEV_L_SET + 4, 1 << 14);
+    let _ = mmio_read32(car + CAR_RST_DEV_L_SET);
+    mmio_write32(car + CAR_SCLK_BURST_POLICY, saved_sclk);
     usleep(10);
     Ok(())
 }
@@ -311,24 +328,17 @@ fn clock_enable_pllx(car: u32) {
         mmio_write32(car + CAR_PLLX_MISC, mmio_read32(car + CAR_PLLX_MISC) | (1 << 18));
         mmio_write32(car + CAR_PLLX_BASE, (1 << 30) | PLLX_DIV_CFG);
     }
-    for _ in 0..300u32 {
-        if (mmio_read32(car + CAR_PLLX_BASE) & (1 << 27)) != 0 { break; }
-        usleep(1);
-    }
+    for _ in 0..300u32 { if (mmio_read32(car + CAR_PLLX_BASE) & (1 << 27)) != 0 { break; } usleep(1); }
     usleep(2);
 }
 
 fn enable_ccplex_power_t210() {
     let (i2c_base, pmic_addr, cpu_addr) = (BOOT_CFG.pmic_i2c_base as u32, BOOT_CFG.pmic_addr, BOOT_CFG.pmic.cpu_pmic_addr);
     if !BOOT_CFG.pmic.enabled || i2c_base == 0 || pmic_addr == 0 { return; }
-    if let Ok(ame) = i2c_read_reg(i2c_base, pmic_addr, 0x40) {
-        let _ = i2c_write_reg(i2c_base, pmic_addr, 0x40, ame & !(1 << 5));
-    }
+    if let Ok(ame) = i2c_read_reg(i2c_base, pmic_addr, 0x40) { let _ = i2c_write_reg(i2c_base, pmic_addr, 0x40, ame & !(1 << 5)); }
     let _ = i2c_write_reg(i2c_base, pmic_addr, 0x3B, 0x09); // MAX77620 GPIO5 output HIGH
     if cpu_addr != 0 {
-        for &(reg, val) in &[(0x02u8, 0x20u8), (0x03, 0x60), (0x00, 0xB7), (0x01, 0xB7)] {
-            let _ = i2c_write_reg(i2c_base, cpu_addr, reg, val);
-        }
+        for &(reg, val) in &[(0x02u8, 0x20u8), (0x03, 0x60), (0x00, 0xB7), (0x01, 0xB7)] { let _ = i2c_write_reg(i2c_base, cpu_addr, reg, val); }
         usleep(1000);
     }
 }
@@ -337,9 +347,7 @@ fn flush_bpmp_cache_and_buffers(entry_phys: u32) {
     memory_barrier();
     if (mmio_read32(BPMP_CACHE_BASE) & 1) != 0 {
         mmio_write32(BPMP_CACHE_BASE + 0x28, 0x0000_0009);
-        for _ in 0..10_000u32 {
-            if (mmio_read32(BPMP_CACHE_BASE + 0x28) & 1) == 0 { break; }
-        }
+        for _ in 0..10_000u32 { if (mmio_read32(BPMP_CACHE_BASE + 0x28) & 1) == 0 { break; } }
     }
     let _ = mmio_read32(entry_phys);
     memory_barrier();
@@ -364,9 +372,7 @@ pub fn launch_ccplex_aarch64(entry_phys: u32, soc_rev: SocRevision) -> ! {
     for partid in [0u32, 15, 14] { pmc_ungate_partition(partid); } // CRAIL, C0NC, CE0
 
     mmio_write32(FLOW_BASE + 0x40, 1); // FLOW_CTLR_RAM_REPAIR_REQ
-    for _ in 0..10_000u32 {
-        if (mmio_read32(FLOW_BASE + 0x40) & 2) != 0 { break; }
-    }
+    for _ in 0..10_000u32 { if (mmio_read32(FLOW_BASE + 0x40) & 2) != 0 { break; } }
 
     mmio_write32(EXCP_VEC_BASE + 0x100, 0); // EVP_CPU_RESET_VECTOR
     mmio_write32(SB_BASE + 0x30, entry_phys | 1); // SB_AA64_RESET_LOW
