@@ -18,8 +18,20 @@ const _: () = assert!(MAILBOX_PHYS + MAILBOX_RESERVED_BYTES <= STAGE1_LOAD_PHYS)
 
 const SESSION_WORD: usize = 0;
 const SESSION_INVERSE_WORD: usize = 1;
+const MONITOR_STATUS_WORD: usize = 2;
+const MONITOR_DETAIL_WORD: usize = 3;
 const FRAME_WORD: usize = 4;
 const COMMIT_WORD: usize = FRAME_WORD + FRAME_WORDS - 1;
+
+/// BPMP-owned terminal state. The monitor never resets or redirects CCPLEX.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MonitorStatus {
+    Active = 1,
+    KernelHandoff = 2,
+    FaultOrDeadline = 3,
+    PollBudget = 4,
+}
 
 /// A mapped mailbox pointer. Callers are responsible for its physical mapping and ownership.
 pub struct RecoveryMailbox {
@@ -56,10 +68,34 @@ impl RecoveryMailbox {
         }
         publish_barrier();
         unsafe {
+            write_volatile(
+                self.words.add(MONITOR_STATUS_WORD),
+                MonitorStatus::Active as u32,
+            );
             write_volatile(self.words.add(SESSION_WORD), session);
             write_volatile(self.words.add(SESSION_INVERSE_WORD), !session);
         }
         publish_barrier();
+    }
+
+    /// BPMP publishes its monitor result without touching Stage-1's frame words.
+    ///
+    /// # Safety
+    /// BPMP must be the sole writer of the monitor status and detail words.
+    pub unsafe fn record_monitor_status(&self, status: MonitorStatus, detail: u32) {
+        unsafe { write_volatile(self.words.add(MONITOR_DETAIL_WORD), detail) };
+        publish_barrier();
+        unsafe { write_volatile(self.words.add(MONITOR_STATUS_WORD), status as u32) };
+        publish_barrier();
+    }
+
+    /// # Safety
+    /// The mailbox must be mapped and initialized.
+    pub unsafe fn monitor_status(&self) -> (u32, u32) {
+        let status = unsafe { read_volatile(self.words.add(MONITOR_STATUS_WORD)) };
+        publish_barrier();
+        let detail = unsafe { read_volatile(self.words.add(MONITOR_DETAIL_WORD)) };
+        (status, detail)
     }
 
     /// Returns the boot session only after its header pair is complete.
@@ -119,7 +155,7 @@ fn publish_barrier() {
     compiler_fence(Ordering::SeqCst);
     #[cfg(target_arch = "arm")]
     unsafe {
-        // ARM7TDMI has no DMB instruction; uncached IRAM plus in-order volatile stores are used.
+        // ARM7TDMI has no DMB instruction; uncached DRAM plus in-order volatile stores are used.
         core::arch::asm!("", options(nostack, preserves_flags));
     }
     #[cfg(target_arch = "aarch64")]

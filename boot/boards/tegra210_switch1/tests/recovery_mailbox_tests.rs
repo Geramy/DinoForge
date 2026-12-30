@@ -2,8 +2,8 @@ use boot_board_tegra210_switch1::recovery_contract::{
     BootPhase, FailureReason, RecoveryAction, RecoveryFrame, RecoverySupervisor,
 };
 use boot_board_tegra210_switch1::recovery_mailbox::{
-    MAILBOX_BYTES, MAILBOX_PHYS, MAILBOX_RESERVED_BYTES, RecoveryMailbox, STAGE1_LOAD_PHYS,
-    STAGE1_POOL_PHYS,
+    MAILBOX_BYTES, MAILBOX_PHYS, MAILBOX_RESERVED_BYTES, MonitorStatus, RecoveryMailbox,
+    STAGE1_LOAD_PHYS, STAGE1_POOL_PHYS,
 };
 use boot_board_tegra210_switch1::{Tegra210Board, TegraAuxMmio};
 use boot_stage_core::board::{BoardMemoryRegion, PlatformBootBoard};
@@ -62,6 +62,10 @@ fn bpmp_initializes_session_and_stage1_publishes_commit_last() {
     unsafe { mailbox.initialize(0x1234_5678) };
     assert_eq!(unsafe { mailbox.session() }, Some(0x1234_5678));
     assert!(unsafe { mailbox.snapshot() }.is_none());
+    assert_eq!(
+        unsafe { mailbox.monitor_status() },
+        (MonitorStatus::Active as u32, 0)
+    );
 
     let online = RecoveryFrame::new(
         0x1234_5678,
@@ -89,6 +93,11 @@ fn bpmp_initializes_session_and_stage1_publishes_commit_last() {
     assert_eq!(
         monitor.observe(unsafe { mailbox.snapshot() }.as_ref(), 2, false),
         RecoveryAction::KernelHandoff
+    );
+    unsafe { mailbox.record_monitor_status(MonitorStatus::KernelHandoff, 0) };
+    assert_eq!(
+        unsafe { mailbox.monitor_status() },
+        (MonitorStatus::KernelHandoff as u32, 0)
     );
 }
 

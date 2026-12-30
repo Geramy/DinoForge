@@ -2,7 +2,7 @@
 
 use crate::bringup::{halt_bpmp, mmio_read32, uart_put_hex32, uart_puts, usleep};
 use crate::recovery_contract::{RecoveryAction, RecoverySupervisor};
-use crate::recovery_mailbox::RecoveryMailbox;
+use crate::recovery_mailbox::{MonitorStatus, RecoveryMailbox};
 
 const TIMER_US: u32 = 0x6000_5010;
 const BPMP_CACHE_CONTROL: u32 = 0x5004_0000;
@@ -50,15 +50,15 @@ pub fn monitor(session: u32) -> ! {
         match supervisor.observe(frame.as_ref(), mmio_read32(TIMER_US), false) {
             RecoveryAction::Continue => usleep(1_000),
             RecoveryAction::KernelHandoff => {
-                uart_puts("[DINOBOOT-BPMP] kernel handoff observed; monitor disarmed\r\n");
+                unsafe { mailbox.record_monitor_status(MonitorStatus::KernelHandoff, 0) };
                 halt_bpmp();
             }
             RecoveryAction::SafeHalt | RecoveryAction::TransferToVerifiedRecovery => {
-                uart_puts("[DINOBOOT-BPMP] recovery monitor fault/deadline; CCPLEX unchanged\r\n");
+                unsafe { mailbox.record_monitor_status(MonitorStatus::FaultOrDeadline, 0) };
                 halt_bpmp();
             }
         }
     }
-    uart_puts("[DINOBOOT-BPMP] recovery monitor poll budget exhausted; CCPLEX unchanged\r\n");
+    unsafe { mailbox.record_monitor_status(MonitorStatus::PollBudget, MAX_POLL_ITERATIONS) };
     halt_bpmp()
 }
