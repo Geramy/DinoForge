@@ -5,6 +5,7 @@
 use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
+use crate::gpio::gpio_apply;
 use crate::i2c::{i2c_init, i2c_read_reg, i2c_write_reg};
 
 pub const CCPLEX_ENTRY_PHYS: u32 = 0x8008_0000;
@@ -105,22 +106,6 @@ fn car_enable_clk(car: u32, rst_set: u32, enb_set: u32, src_off: u32, src_val: u
     usleep(2);
     mmio_write32(car + rst_set + 4, bit);
     let _ = mmio_read32(car + rst_set);
-}
-
-fn gpio_apply(gpio_base: u32, bank_off: u32, port_off: u32, bit: u8, output: bool, high: bool) {
-    if gpio_base == 0 || bit >= 8 { return; }
-    let mask = 1u32 << bit;
-    let (cnf, oe, out) = (gpio_base + bank_off + port_off, gpio_base + bank_off + 0x10 + port_off, gpio_base + bank_off + 0x20 + port_off);
-    if !output {
-        mmio_write32(oe, mmio_read32(oe) & !mask);
-        mmio_write32(cnf, mmio_read32(cnf) | mask);
-        return;
-    }
-    mmio_write32(cnf, mmio_read32(cnf) | mask);
-    let cur_out = mmio_read32(out);
-    mmio_write32(out, if high { cur_out | mask } else { cur_out & !mask });
-    let cur_oe = mmio_read32(oe);
-    mmio_write32(oe, cur_oe | mask);
 }
 
 pub fn uart_init_and_banner() {

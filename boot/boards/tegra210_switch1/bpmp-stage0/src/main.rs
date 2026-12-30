@@ -13,6 +13,7 @@ mod boot_log;
 mod bringup;
 mod dram;
 mod entry;
+mod gpio;
 mod i2c;
 mod lcd;
 mod mbist;
