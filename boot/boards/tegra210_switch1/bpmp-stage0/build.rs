@@ -5,9 +5,20 @@ use std::path::PathBuf;
 const BOOT_CFG_SCHEMA_HEADER: &str = r#"
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct RegWrite32 {
-    pub offset: u32,
-    pub value: u32,
+pub struct RegWrite32 { pub offset: u32, pub value: u32 }
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PinmuxEntry { pub offset: u32, pub value: u32 }
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct GpioPinEntry {
+    pub bank_offset: u32,
+    pub port_offset: u32,
+    pub bit: u8,
+    pub output: bool,
+    pub high: bool,
 }
 
 #[allow(dead_code)]
@@ -98,6 +109,7 @@ pub struct PmicRegWrite {
 pub struct BootPmicConfig {
     pub enabled: bool,
     pub i2c_bus_khz: u32,
+    pub cpu_pmic_addr: u8,
     pub vdd_core_mv: u16,
     pub vdd_mem_mv: u16,
     pub vddq_mv: u16,
@@ -136,8 +148,12 @@ pub struct BootStageConfig {
     pub sdmmc_base: u64,
     pub dc_base: u64,
     pub dsi_base: u64,
+    pub pinmux_base: u64,
+    pub gpio_base: u64,
     pub pmic_i2c_base: u64,
     pub pmic_addr: u8,
+    pub pins: &'static [PinmuxEntry],
+    pub gpios: &'static [GpioPinEntry],
     pub memory_training: BootMemoryTrainingConfig,
     pub ram_profiles: &'static [RamProfile],
     pub display: BootDisplayConfig,
@@ -242,24 +258,42 @@ pub const RAM_PROFILES: &[RamProfile] = &[
 ];
 
 const PMIC_INIT_WRITES: &[PmicRegWrite] = &[
-    PmicRegWrite { reg: 0x16, value: 0x32, delay_us: 250 },
-    PmicRegWrite { reg: 0x17, value: 0x28, delay_us: 250 },
-    PmicRegWrite { reg: 0x23, value: 0x50, delay_us: 100 },
-    PmicRegWrite { reg: 0x27, value: 0x74, delay_us: 500 },
+    PmicRegWrite { reg: 0x16, value: 0x2A, delay_us: 250 },
+    PmicRegWrite { reg: 0x1D, value: 0x71, delay_us: 100 },
+    PmicRegWrite { reg: 0x17, value: 0x2A, delay_us: 250 },
+    PmicRegWrite { reg: 0x1E, value: 0x71, delay_us: 100 },
+    PmicRegWrite { reg: 0x23, value: 0xD0, delay_us: 100 },
+    PmicRegWrite { reg: 0x27, value: 0xF2, delay_us: 500 },
+    PmicRegWrite { reg: 0x2B, value: 0xD0, delay_us: 100 },
+];
+const BOOT_PINS: &[PinmuxEntry] = &[
+    PinmuxEntry { offset: 0x00BC, value: 0x0040 }, PinmuxEntry { offset: 0x00C0, value: 0x0040 },
+    PinmuxEntry { offset: 0x00DC, value: 0x0040 }, PinmuxEntry { offset: 0x00E0, value: 0x0040 },
+    PinmuxEntry { offset: 0x00E4, value: 0x0000 }, PinmuxEntry { offset: 0x00E8, value: 0x0050 },
+    PinmuxEntry { offset: 0x00EC, value: 0x0000 }, PinmuxEntry { offset: 0x00F0, value: 0x0050 },
+    PinmuxEntry { offset: 0x0000, value: 0x2044 }, PinmuxEntry { offset: 0x0004, value: 0x2048 },
+    PinmuxEntry { offset: 0x0008, value: 0x2048 }, PinmuxEntry { offset: 0x000C, value: 0x2048 },
+    PinmuxEntry { offset: 0x0010, value: 0x2048 }, PinmuxEntry { offset: 0x0014, value: 0x2048 },
+    PinmuxEntry { offset: 0x00B4, value: 0x0006 }, PinmuxEntry { offset: 0x01D0, value: 0x0004 },
+    PinmuxEntry { offset: 0x01D4, value: 0x0004 }, PinmuxEntry { offset: 0x01FC, value: 0x0004 },
+    PinmuxEntry { offset: 0x0200, value: 0x0004 }, PinmuxEntry { offset: 0x0204, value: 0x0004 },
+];
+const BOOT_GPIOS: &[GpioPinEntry] = &[
+    GpioPinEntry { bank_offset: 0x0100, port_offset: 0x00, bit: 4, output: true, high: true },
+    GpioPinEntry { bank_offset: 0x0200, port_offset: 0x00, bit: 0, output: true, high: true },
+    GpioPinEntry { bank_offset: 0x0200, port_offset: 0x00, bit: 1, output: true, high: true },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x04, bit: 0, output: true, high: false },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x04, bit: 1, output: true, high: true },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x04, bit: 2, output: true, high: false },
 ];
 
 pub const BOOT_CFG: BootStageConfig = BootStageConfig {
     profile_id: "nintendo-switch-1",
     soc_rev: SocRevision::T210,
-    car_base: 0x60006000,
-    pmc_base: 0x7000E400,
-    emc_base: 0x7001B000,
-    mc_base: 0x70019000,
-    sdmmc_base: 0x700B0000,
-    dc_base: 0x54200000,
-    dsi_base: 0x54300000,
-    pmic_i2c_base: 0x7000D000,
-    pmic_addr: 0x3C,
+    car_base: 0x60006000, pmc_base: 0x7000E400, emc_base: 0x7001B000, mc_base: 0x70019000,
+    sdmmc_base: 0x700B0000, dc_base: 0x54200000, dsi_base: 0x54300000,
+    pinmux_base: 0x70003000, gpio_base: 0x6000D000, pmic_i2c_base: 0x7000D000, pmic_addr: 0x3C,
+    pins: BOOT_PINS, gpios: BOOT_GPIOS,
     memory_training: BootMemoryTrainingConfig {
         enabled: true, dram_base: 0x80000000, max_size_mib: 4096, strap_gpio_base: 0x7000E400,
         strap_mask: 0x0F, init_khz: 204000, target_khz: 1600000,
@@ -270,8 +304,8 @@ pub const BOOT_CFG: BootStageConfig = BootStageConfig {
         framebuffer_base: 0xC0000000, backlight_pwm_base: 0x7000A000, backlight_duty: 180, dsi_lanes: 4,
     },
     pmic: BootPmicConfig {
-        enabled: true, i2c_bus_khz: 400, vdd_core_mv: 1125, vdd_mem_mv: 1100, vddq_mv: 600,
-        init_writes: PMIC_INIT_WRITES,
+        enabled: true, i2c_bus_khz: 400, cpu_pmic_addr: 0x1B, vdd_core_mv: 1125, vdd_mem_mv: 1125,
+        vddq_mv: 600, init_writes: PMIC_INIT_WRITES,
     },
     storage: BootStorageConfig {
         kind: BootStorageKind::Sdmmc, bus_width: 4, max_khz: 50000, partition_index: 0,

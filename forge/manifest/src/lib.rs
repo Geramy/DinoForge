@@ -6,8 +6,8 @@ pub mod fingerprint;
 pub mod schema;
 
 pub use boot::{
-    BootConfig, BootDisplayCfg, BootMemoryTrainingCfg, BootPmicCfg, BootPmicRailCfg, BootSection,
-    BootStorageCfg, RamProfileCfg, RegWriteCfg,
+    BootConfig, BootDisplayCfg, BootGpioCfg, BootMemoryTrainingCfg, BootPinCfg, BootPmicCfg,
+    BootPmicRailCfg, BootSection, BootStorageCfg, RamProfileCfg, RegWriteCfg,
 };
 pub use drivers::{DriversSection, FixedDriver, HotplugDrivers};
 pub use schema::{

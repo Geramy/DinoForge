@@ -47,8 +47,12 @@ static MOCK_STAGE_CONFIG: BootStageConfig = BootStageConfig {
     sdmmc_base: 0x700B_0000,
     dc_base: 0x5420_0000,
     dsi_base: 0x5430_0000,
+    pinmux_base: 0x7000_3000,
+    gpio_base: 0x6000_D000,
     pmic_i2c_base: 0x7000_D000,
     pmic_addr: 0x3C,
+    pins: &[],
+    gpios: &[],
     memory_training: BootMemoryTrainingConfig {
         enabled: true,
         dram_base: 0x8000_0000,

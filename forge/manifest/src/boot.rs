@@ -18,6 +18,10 @@ pub struct BootSection {
     pub pmic: BootPmicCfg,
     #[serde(default)]
     pub storage: BootStorageCfg,
+    #[serde(default)]
+    pub pins: Vec<BootPinCfg>,
+    #[serde(default)]
+    pub gpios: Vec<BootGpioCfg>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub car_base: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +50,27 @@ pub type BootConfig = BootSection;
 pub struct RegWriteCfg {
     pub offset: u32,
     pub value: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootPinCfg {
+    #[serde(default)]
+    pub name: String,
+    pub offset: u32,
+    pub value: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootGpioCfg {
+    #[serde(default)]
+    pub name: String,
+    pub bank_offset: u32,
+    pub port_offset: u32,
+    pub bit: u8,
+    #[serde(default)]
+    pub output: bool,
+    #[serde(default)]
+    pub high: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +183,8 @@ pub struct BootPmicCfg {
     pub i2c_base: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addr: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pmic_addr: Option<u8>,
     #[serde(default = "default_i2c_khz")]
     pub i2c_bus_khz: u32,
     #[serde(default)]
@@ -177,6 +204,7 @@ impl Default for BootPmicCfg {
             model: String::new(),
             i2c_base: None,
             addr: None,
+            cpu_pmic_addr: None,
             i2c_bus_khz: default_i2c_khz(),
             vdd_core_mv: 0,
             vdd_mem_mv: 0,

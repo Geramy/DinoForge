@@ -235,8 +235,12 @@ fn end_to_end_tegra210_boot_stage_core_pipeline() {
         sdmmc_base: 0,
         dc_base: 0,
         dsi_base: 0,
+        pinmux_base: 0,
+        gpio_base: 0,
         pmic_i2c_base: 0,
         pmic_addr: 0x3C,
+        pins: &[],
+        gpios: &[],
         memory_training: BootMemoryTrainingConfig {
             enabled: true,
             dram_base: 0x8000_0000,

@@ -13,6 +13,8 @@ mod boot_log;
 mod bringup;
 mod dram;
 mod entry;
+mod i2c;
+mod lcd;
 mod sd_load;
 mod sdmmc;
 
@@ -20,7 +22,7 @@ use core::panic::PanicInfo;
 
 use boot_log::enable_dram_boot_log;
 use bringup::{
-    CCPLEX_ENTRY_PHYS, bringup_base_clocks_and_resets, bringup_pmic,
+    BOOT_CFG, CCPLEX_ENTRY_PHYS, bringup_base_clocks_and_resets, bringup_pmic,
     bringup_sdmmc1_pins_power_and_clocks, detect_soc_and_strap, halt_bpmp, launch_ccplex_aarch64,
     mark_rcm_recovery_scratch, uart_init_and_banner, uart_put_hex32, uart_puts,
 };
@@ -40,7 +42,7 @@ pub extern "C" fn bpmp_main() -> ! {
     uart_put_hex32(strap_id as u32);
     uart_puts("\r\n");
 
-    if let Err(err) = bringup_pmic() {
+    if let Err(err) = bringup_pmic(soc_rev) {
         fatal_halt("PMIC", err);
     }
 
@@ -49,9 +51,18 @@ pub extern "C" fn bpmp_main() -> ! {
     }
     enable_dram_boot_log();
 
-    if let Err(err) = bringup_sdmmc1_pins_power_and_clocks() {
+    let fb_phys = if BOOT_CFG.display.framebuffer_base != 0 {
+        BOOT_CFG.display.framebuffer_base as u32
+    } else {
+        0xC000_0000
+    };
+    lcd::init_and_banner(fb_phys);
+    lcd::puts("[DINOBOOT-BPMP] DRAM ok -> initializing SDMMC1...\n");
+
+    if let Err(err) = bringup_sdmmc1_pins_power_and_clocks(soc_rev) {
         fatal_halt("SDMMC1-PWR", err);
     }
+    lcd::puts("[DINOBOOT-BPMP] SDMMC1 ready -> loading EFI/DINOFORGE/STAGE1.BIN...\n");
 
     let stage1_bytes = match load_stage1_from_sd(CCPLEX_ENTRY_PHYS) {
         Ok(sz) => sz,
@@ -63,8 +74,9 @@ pub extern "C" fn bpmp_main() -> ! {
     uart_puts(" len=0x");
     uart_put_hex32(stage1_bytes);
     uart_puts(" -> CCPLEX AA64\r\n");
+    lcd::puts("[DINOBOOT-BPMP] STAGE1.BIN loaded -> launching CCPLEX Cortex-A57 EL3...\n");
 
-    launch_ccplex_aarch64(CCPLEX_ENTRY_PHYS)
+    launch_ccplex_aarch64(CCPLEX_ENTRY_PHYS, soc_rev)
 }
 
 fn fatal_halt(stage: &str, err: &str) -> ! {
@@ -73,6 +85,7 @@ fn fatal_halt(stage: &str, err: &str) -> ! {
     uart_puts(": ");
     uart_puts(err);
     uart_puts("\r\n");
+    lcd::fatal_banner(stage, err);
     mark_rcm_recovery_scratch();
     halt_bpmp()
 }
@@ -80,6 +93,7 @@ fn fatal_halt(stage: &str, err: &str) -> ! {
 #[panic_handler]
 fn panic(_info: &PanicInfo<'_>) -> ! {
     uart_puts("[DINOBOOT-BPMP] PANIC\r\n");
+    lcd::fatal_banner("BPMP", "PANIC");
     mark_rcm_recovery_scratch();
     halt_bpmp()
 }

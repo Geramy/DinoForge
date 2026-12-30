@@ -27,8 +27,8 @@ pub use board::{
 };
 pub use config::{
     BootDisplayConfig, BootMemoryTrainingConfig, BootPmicConfig, BootStageConfig,
-    BootStorageConfig, BootStorageKind, DramType, DramVendor, PmicRegWrite, RamProfile,
-    RegWrite32, SocRevision,
+    BootStorageConfig, BootStorageKind, DramType, DramVendor, GpioPinEntry, PinmuxEntry,
+    PmicRegWrite, RamProfile, RegWrite32, SocRevision,
 };
 pub use core::{
     BootExitSummary, BootStageCore, BootStageOutcome, blake3_digest, derive_boot_volume_guid,

@@ -10,6 +10,23 @@ pub struct RegWrite32 {
     pub value: u32,
 }
 
+/// Declarative pinmux pad configuration entry `(byte_offset_from_pinmux_base, value)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinmuxEntry {
+    pub offset: u32,
+    pub value: u32,
+}
+
+/// Declarative SoC GPIO pin configuration entry relative to `gpio_base`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpioPinEntry {
+    pub bank_offset: u32,
+    pub port_offset: u32,
+    pub bit: u8,
+    pub output: bool,
+    pub high: bool,
+}
+
 /// SoC silicon revision selector used by RAM / clock / timing profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocRevision {
@@ -134,6 +151,7 @@ pub struct PmicRegWrite {
 pub struct BootPmicConfig {
     pub enabled: bool,
     pub i2c_bus_khz: u32,
+    pub cpu_pmic_addr: u8,
     pub vdd_core_mv: u16,
     pub vdd_mem_mv: u16,
     pub vddq_mv: u16,
@@ -145,6 +163,7 @@ impl BootPmicConfig {
         Self {
             enabled: false,
             i2c_bus_khz: 400,
+            cpu_pmic_addr: 0,
             vdd_core_mv: 0,
             vdd_mem_mv: 0,
             vddq_mv: 0,
@@ -197,8 +216,12 @@ pub struct BootStageConfig {
     pub sdmmc_base: u64,
     pub dc_base: u64,
     pub dsi_base: u64,
+    pub pinmux_base: u64,
+    pub gpio_base: u64,
     pub pmic_i2c_base: u64,
     pub pmic_addr: u8,
+    pub pins: &'static [PinmuxEntry],
+    pub gpios: &'static [GpioPinEntry],
     pub memory_training: BootMemoryTrainingConfig,
     pub ram_profiles: &'static [RamProfile],
     pub display: BootDisplayConfig,
@@ -221,8 +244,12 @@ impl BootStageConfig {
             sdmmc_base: 0,
             dc_base: 0,
             dsi_base: 0,
+            pinmux_base: 0,
+            gpio_base: 0,
             pmic_i2c_base: 0,
             pmic_addr: 0,
+            pins: &[],
+            gpios: &[],
             memory_training: BootMemoryTrainingConfig::disabled(),
             ram_profiles: &[],
             display: BootDisplayConfig::disabled(),

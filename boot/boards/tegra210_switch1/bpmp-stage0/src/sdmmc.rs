@@ -1,15 +1,17 @@
 //! Bare-metal Tegra210 `SDMMC1` (`0x700B_0000`) SDHCI microSD host driver for BPMP Stage-0.
 //!
-//! Supports `CMD17` single-block and `CMD18` + Auto-CMD12 multi-block PIO reads with strict
-//! `INT_BRR` clear-before-FIFO-drain ordering so multi-sector clusters (`spc = 1, 8, 64`)
-//! never lose block `N+1`'s `INT_BRR` interrupt on real Tegra silicon or `yellows8/tegra_qemu`.
+//! Performs Tegra210 vendor pad calibration (`0x100`/`0x114`/`0x1B0`/`0x1E0`/`0x1E4`/`0x1EC`)
+//! with APB_MISC fallback, proper SD power-on clock stabilization before `CMD0`, and `CMD17`/`CMD18`
+//! + Auto-CMD12 multi-block PIO reads with strict `INT_BRR` clear-before-FIFO-drain ordering.
 
 use crate::bringup::{
     BOOT_CFG, mmio_read8, mmio_read16, mmio_read32, mmio_write8, mmio_write16, mmio_write32,
     usleep,
 };
 
-// SDHCI register offsets
+const APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL: u32 = 0x7000_0A98;
+
+// Standard SDHCI register offsets
 const SDHCI_BLK_SIZE: u32 = 0x04;
 const SDHCI_BLK_CNT: u32 = 0x06;
 const SDHCI_ARG: u32 = 0x08;
@@ -27,6 +29,15 @@ const SDHCI_INT_STATUS: u32 = 0x30;
 const SDHCI_INT_ST_EN: u32 = 0x34;
 const SDHCI_INT_SIG_EN: u32 = 0x38;
 
+// Tegra210 SDHCI vendor registers (`sdmmc_driver.c`)
+const SDHCI_TEGRA_VENCLKCTL: u32 = 0x100;
+const SDHCI_TEGRA_VENSYSCTL: u32 = 0x104;
+const SDHCI_TEGRA_VENIOTRIMCTL: u32 = 0x114;
+const SDHCI_TEGRA_IOSPARE: u32 = 0x1B0;
+const SDHCI_TEGRA_SDMEMCMPPADCTL: u32 = 0x1E0;
+const SDHCI_TEGRA_AUTOCALCFG: u32 = 0x1E4;
+const SDHCI_TEGRA_AUTOCALSTS: u32 = 0x1EC;
+
 const INT_CMD_DONE: u32 = 1 << 0;
 const INT_XFER_DONE: u32 = 1 << 1;
 const INT_BRR: u32 = 1 << 5;
@@ -41,14 +52,17 @@ pub struct Sdmmc1 {
 }
 
 impl Sdmmc1 {
-    fn set_clock(&self, div: u16) {
-        mmio_write16(self.base + SDHCI_CLK_CTRL, (div << 8) | 0x0001);
+    fn set_clock(&self, div_lo: u16) {
+        let cur = mmio_read16(self.base + SDHCI_CLK_CTRL) & !0x0004;
+        mmio_write16(self.base + SDHCI_CLK_CTRL, cur);
+        mmio_write16(self.base + SDHCI_CLK_CTRL, ((div_lo & 0xFF) << 8) | 0x0001);
         for _ in 0..10_000u32 {
             if (mmio_read16(self.base + SDHCI_CLK_CTRL) & 0x0002) != 0 {
                 break;
             }
         }
-        mmio_write16(self.base + SDHCI_CLK_CTRL, (div << 8) | 0x0005);
+        mmio_write16(self.base + SDHCI_CLK_CTRL, ((div_lo & 0xFF) << 8) | 0x0005);
+        let _ = mmio_read16(self.base + SDHCI_CLK_CTRL);
     }
 
     fn reset_cmd_dat(&self) {
@@ -60,6 +74,43 @@ impl Sdmmc1 {
         }
     }
 
+    fn calibrate_tegra_pads(&self) {
+        let b = self.base;
+        // Trim=2, tap=4 (T210 SDMMC1 default), 1-cycle cmd_oen, Band Gap VREG DLL supply
+        mmio_write32(b + SDHCI_TEGRA_VENSYSCTL, 0x0000_0000);
+        mmio_write32(b + SDHCI_TEGRA_IOSPARE, mmio_read32(b + SDHCI_TEGRA_IOSPARE) | (1 << 19));
+        mmio_write32(b + SDHCI_TEGRA_VENIOTRIMCTL, mmio_read32(b + SDHCI_TEGRA_VENIOTRIMCTL) & !(1 << 2));
+        let vc = (mmio_read32(b + SDHCI_TEGRA_VENCLKCTL) & 0xE000_FFFB) | (2 << 24) | (4 << 16);
+        mmio_write32(b + SDHCI_TEGRA_VENCLKCTL, vc);
+
+        // SDMEM_COMP_PADCTRL VREF_SEL=7 + E_INPUT_PWRD enabled during autocal (3.3V off_pd=0x7D)
+        let pad = (mmio_read32(b + SDHCI_TEGRA_SDMEMCMPPADCTL) & !0x0F) | 7 | (1 << 31);
+        mmio_write32(b + SDHCI_TEGRA_SDMEMCMPPADCTL, pad);
+        let _ = mmio_read16(b + SDHCI_CLK_CTRL);
+        usleep(1);
+
+        let ac = (mmio_read32(b + SDHCI_TEGRA_AUTOCALCFG) & 0xFFFF_8080) | (0x7D << 8);
+        mmio_write32(b + SDHCI_TEGRA_AUTOCALCFG, ac | (1 << 29) | (1 << 31));
+        let _ = mmio_read16(b + SDHCI_CLK_CTRL);
+        usleep(2);
+
+        let mut done = false;
+        for _ in 0..10_000u32 {
+            if (mmio_read32(b + SDHCI_TEGRA_AUTOCALSTS) & (1 << 31)) == 0 {
+                done = true;
+                break;
+            }
+            usleep(1);
+        }
+        if !done {
+            mmio_write32(b + SDHCI_TEGRA_AUTOCALCFG, ac);
+            let cfg = (mmio_read32(APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL) & 0xF808_0FFF) | (0xC0C << 12);
+            mmio_write32(APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL, cfg);
+            let _ = mmio_read32(APB_MISC_GP_SDMMC1_PAD_CFGPADCTRL);
+        }
+        mmio_write32(b + SDHCI_TEGRA_SDMEMCMPPADCTL, pad & !(1 << 31));
+    }
+
     pub fn init(base: u32) -> Result<Self, &'static str> {
         let mut sd = Self { base, sdhc: true, rca: 0 };
         mmio_write8(base + SDHCI_SW_RESET, 0x01);
@@ -68,18 +119,15 @@ impl Sdmmc1 {
                 break;
             }
         }
-        // Tegra vendor pad/clock calibration registers
-        mmio_write32(base + 0x104, 0x0000_0000);
-        mmio_write32(base + 0x1E0, 0x0007_0007);
-        mmio_write32(base + 0x1E4, 0x2000_0000);
-        mmio_write32(base + 0x100, 0x0000_0001);
+        sd.calibrate_tegra_pads();
 
-        mmio_write8(base + SDHCI_PWR_CTRL, 0x0F); // 3.3V bus power
+        mmio_write8(base + SDHCI_PWR_CTRL, 0x0F); // 3.3V bus power ON
         mmio_write8(base + SDHCI_TIMEOUT, 0x0E);
-        sd.set_clock(0x80); // 400 kHz init clock
+        sd.set_clock(0x20); // 24.728 MHz / 64 = 386 kHz SD ID clock (clock.c:878)
         mmio_write32(base + SDHCI_INT_ST_EN, 0xFFFF_FFFF);
         mmio_write32(base + SDHCI_INT_SIG_EN, 0x0000_0000);
-        usleep(1000);
+        // Wait >= 1ms + 74 card clock cycles (~1.2ms) before CMD0 (sdmmc.c:2012)
+        usleep(2000);
 
         sd.cmd(0, 0, 0x00, false)?; // CMD0: GO_IDLE_STATE
         if (sd.cmd(8, 0x0000_01AA, 0x1A, false)? & 0xFFF) != 0x1AA {
@@ -93,7 +141,7 @@ impl Sdmmc1 {
                 ocr = r41;
                 break;
             }
-            usleep(500);
+            usleep(1000);
         }
         if (ocr & (1 << 31)) == 0 {
             return Err("ACMD41 timeout");
@@ -111,9 +159,8 @@ impl Sdmmc1 {
             sd.cmd(6, 0x02, 0x1A, false)?; // ACMD6: 4-bit bus
         }
         sd.cmd(16, 512, 0x1A, false)?; // CMD16: block size 512
-        let hc = (if use_4bit { 2 } else { 0 }) | (if BOOT_CFG.storage.max_khz >= 25_000 { 4 } else { 0 });
-        mmio_write8(base + SDHCI_HOST_CTRL, hc);
-        sd.set_clock(if BOOT_CFG.storage.max_khz >= 50_000 { 0x02 } else { 0x04 });
+        mmio_write8(base + SDHCI_HOST_CTRL, if use_4bit { 0x02 } else { 0x00 });
+        sd.set_clock(0x00); // 24.728 MHz Default Speed (SDHCI div=1, clock.c:884)
         Ok(sd)
     }
 

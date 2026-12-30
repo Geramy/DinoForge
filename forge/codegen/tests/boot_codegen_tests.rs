@@ -50,8 +50,15 @@ fn generates_switch1_boot_cfg_and_ram_profiles_and_compiles_with_boot_stage_core
     assert!(boot_lib.contains("sdmmc_base: 0x700B0000"));
     assert!(boot_lib.contains("dc_base: 0x54200000"));
     assert!(boot_lib.contains("dsi_base: 0x54300000"));
+    assert!(boot_lib.contains("pinmux_base: 0x70003000"));
+    assert!(boot_lib.contains("gpio_base: 0x6000D000"));
     assert!(boot_lib.contains("pmic_i2c_base: 0x7000D000"));
     assert!(boot_lib.contains("pmic_addr: 0x3C"));
+    assert!(boot_lib.contains("cpu_pmic_addr: 0x1B"));
+    assert!(boot_lib.contains("const BOOT_PINS: &[PinmuxEntry]"));
+    assert!(boot_lib.contains("const BOOT_GPIOS: &[GpioPinEntry]"));
+    assert!(boot_lib.contains("offset: 0x00DC, value: 0x00000040"));
+    assert!(boot_lib.contains("bank_offset: 0x0100, port_offset: 0x00, bit: 4"));
     assert!(boot_lib.contains("width: 1280"));
     assert!(boot_lib.contains("height: 720"));
     assert!(boot_lib.contains("bpp: 32"));
@@ -107,7 +114,10 @@ fn non_switch_profiles_emit_empty_ram_profiles_with_zero_dead_board_tables() {
         let m = MachineManifest::load(&root.join("forge/profiles").join(profile)).unwrap();
         let src = emit_boot_config_rs(&m).unwrap();
         assert!(src.contains("pub const RAM_PROFILES: &[RamProfile] = &[\n];"));
+        assert!(src.contains("const BOOT_PINS: &[PinmuxEntry] = &[\n];"));
+        assert!(src.contains("const BOOT_GPIOS: &[GpioPinEntry] = &[\n];"));
         assert!(!src.contains("0x60006000"), "{profile} leaked Tegra CAR base");
+        assert!(!src.contains("0x70003000"), "{profile} leaked Tegra PINMUX base");
         assert!(!src.contains("DramVendor::Samsung"), "{profile} leaked Switch RAM vendor");
         assert!(src.contains("BootStorageKind::UefiEsp"));
     }

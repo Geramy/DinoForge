@@ -94,8 +94,8 @@ pub fn emit_boot_config_rs(manifest: &MachineManifest) -> Result<String> {
          #[allow(unused_imports)]\n\
          use boot_stage_core::config::{\n\
          \x20   BootDisplayConfig, BootMemoryTrainingConfig, BootPmicConfig, BootStageConfig,\n\
-         \x20   BootStorageConfig, BootStorageKind, DramType, DramVendor, PmicRegWrite,\n\
-         \x20   RamProfile, RegWrite32, SocRevision,\n\
+         \x20   BootStorageConfig, BootStorageKind, DramType, DramVendor, GpioPinEntry,\n\
+         \x20   PinmuxEntry, PmicRegWrite, RamProfile, RegWrite32, SocRevision,\n\
          };\n\n",
     );
 
@@ -126,6 +126,26 @@ pub fn emit_boot_config_rs(manifest: &MachineManifest) -> Result<String> {
     }
     writeln!(out, "];\n")?;
 
+    writeln!(out, "const BOOT_PINS: &[PinmuxEntry] = &[")?;
+    for pin in &b.pins {
+        writeln!(
+            out,
+            "    PinmuxEntry {{ offset: 0x{:04X}, value: 0x{:08X} }},",
+            pin.offset, pin.value
+        )?;
+    }
+    writeln!(out, "];\n")?;
+
+    writeln!(out, "const BOOT_GPIOS: &[GpioPinEntry] = &[")?;
+    for gpio in &b.gpios {
+        writeln!(
+            out,
+            "    GpioPinEntry {{ bank_offset: 0x{:04X}, port_offset: 0x{:02X}, bit: {}, output: {}, high: {} }},",
+            gpio.bank_offset, gpio.port_offset, gpio.bit, gpio.output, gpio.high
+        )?;
+    }
+    writeln!(out, "];\n")?;
+
     let mt = &b.memory_training;
     let disp = &b.display;
     let pmic = &b.pmic;
@@ -150,8 +170,12 @@ pub fn emit_boot_config_rs(manifest: &MachineManifest) -> Result<String> {
          \x20   sdmmc_base: 0x{:X},\n\
          \x20   dc_base: 0x{:X},\n\
          \x20   dsi_base: 0x{:X},\n\
+         \x20   pinmux_base: 0x{:X},\n\
+         \x20   gpio_base: 0x{:X},\n\
          \x20   pmic_i2c_base: 0x{:X},\n\
          \x20   pmic_addr: 0x{:02X},\n\
+         \x20   pins: BOOT_PINS,\n\
+         \x20   gpios: BOOT_GPIOS,\n\
          \x20   memory_training: BootMemoryTrainingConfig {{\n\
          \x20       enabled: {},\n\
          \x20       dram_base: 0x{:X},\n\
@@ -176,6 +200,7 @@ pub fn emit_boot_config_rs(manifest: &MachineManifest) -> Result<String> {
          \x20   pmic: BootPmicConfig {{\n\
          \x20       enabled: {},\n\
          \x20       i2c_bus_khz: {},\n\
+         \x20       cpu_pmic_addr: 0x{:02X},\n\
          \x20       vdd_core_mv: {},\n\
          \x20       vdd_mem_mv: {},\n\
          \x20       vddq_mv: {},\n\
@@ -198,6 +223,8 @@ pub fn emit_boot_config_rs(manifest: &MachineManifest) -> Result<String> {
         st.sdmmc_base.unwrap_or(0),
         b.dc_base.unwrap_or(0),
         b.dsi_base.unwrap_or(0),
+        b.pinmux_base.unwrap_or(0),
+        b.gpio_base.unwrap_or(0),
         pmic.i2c_base.unwrap_or(0),
         pmic.addr.unwrap_or(0),
         mt.enabled,
@@ -218,6 +245,7 @@ pub fn emit_boot_config_rs(manifest: &MachineManifest) -> Result<String> {
         disp.dsi_lanes,
         pmic_enabled,
         pmic.i2c_bus_khz,
+        pmic.cpu_pmic_addr.unwrap_or(0),
         pmic.vdd_core_mv,
         pmic.vdd_mem_mv,
         pmic.vddq_mv,

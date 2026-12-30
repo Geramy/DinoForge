@@ -16,6 +16,13 @@ mod entry;
 mod handoff;
 mod profiles;
 
+use boot_board_tegra210_switch1::devices::display::{
+    DC_CMD_DISPLAY_COMMAND, DC_DISP_CTRL_MODE_C_DISPLAY, DC_DISP_CTRL_MODE_MASK,
+    DC_WINBUF_START_ADDR,
+};
+use boot_board_tegra210_switch1::devices::fb_console::{
+    COLOR_HEADER_BG, COLOR_TEXT_CYAN, FbConsole,
+};
 use boot_board_tegra210_switch1::devices::regs::{
     APB_MISC_GP_HIDREV, UART_LSR, UART_LSR_THRE, UART_THR_RBR,
 };
@@ -28,8 +35,9 @@ use boot_stage_core::core::{BootStageCore, BootStageOutcome};
 use boot_stage_core::fdt::FdtView;
 use boot_stage_core::pki_verify::BootVerifyStatus;
 use core::arch::asm;
+use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use kernel_driver_kit::mmio::MmioRegion;
 use profiles::SWITCH1_BOOT_CONFIG;
 use runtime_abi::{EarlyUartKind, SWITCH1_BOOT_LOG_PHYS_BASE, append_raw_boot_log_ring};
@@ -60,6 +68,40 @@ const UART_KIND_PL011: u8 = 2;
 
 static ACTIVE_UART_BASE: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_UART_KIND: AtomicU8 = AtomicU8::new(UART_KIND_NONE);
+static FB_CONSOLE_READY: AtomicBool = AtomicBool::new(false);
+
+struct SyncFbCell(UnsafeCell<FbConsole>);
+unsafe impl Sync for SyncFbCell {}
+static FB_CONSOLE: SyncFbCell = SyncFbCell(UnsafeCell::new(FbConsole::new(core::ptr::null_mut())));
+
+fn attach_fb_console(fb_phys: u64, already_active: bool) {
+    if fb_phys == 0 || FB_CONSOLE_READY.load(Ordering::Acquire) {
+        return;
+    }
+    let con = unsafe { &mut *FB_CONSOLE.0.get() };
+    *con = FbConsole::new(fb_phys as *mut u32);
+    if already_active {
+        con.set_cursor(0, 10);
+        con.draw_divider("--- Stage-1 AArch64 EL1 (Tegra X1) ---");
+    } else {
+        con.clear();
+        con.draw_header_banner(
+            "DinoForgeOS Stage-1 AArch64  |  Nintendo Switch 1",
+            COLOR_HEADER_BG,
+            COLOR_TEXT_CYAN,
+        );
+    }
+    FB_CONSOLE_READY.store(true, Ordering::Release);
+}
+
+fn try_attach_existing_tegra_fb() {
+    let dc = MmioRegion::new(SWITCH1_BOOT_CONFIG.dc_base);
+    let dc_cmd = dc.read32(DC_CMD_DISPLAY_COMMAND);
+    let fb_phys = dc.read32(DC_WINBUF_START_ADDR) as u64;
+    if (dc_cmd & DC_DISP_CTRL_MODE_MASK) == DC_DISP_CTRL_MODE_C_DISPLAY && fb_phys != 0 {
+        attach_fb_console(fb_phys, true);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlatformKind {
@@ -99,6 +141,9 @@ fn early_log(msg: &str) {
     if kind == UART_KIND_NS16550 {
         unsafe {
             append_raw_boot_log_ring(SWITCH1_BOOT_LOG_PHYS_BASE as *mut u8, msg.as_bytes(), true);
+        }
+        if FB_CONSOLE_READY.load(Ordering::Acquire) {
+            unsafe { (*FB_CONSOLE.0.get()).write_str(msg) };
         }
     }
     for b in msg.bytes() {
@@ -159,11 +204,18 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
 
     let mut board =
         Tegra210Board::new(&SWITCH1_BOOT_CONFIG, aux).with_uart_kind(EarlyUartKind::Ns16550Mmio);
-    if let Err(err) = board.attach_from_dram() {
-        early_log("[DINOBOOT-STAGE1] FATAL: DRAM attach / peripheral bringup failed: ");
-        early_log(err);
-        early_log("\n");
-        halt_cpu();
+    let report = match board.attach_from_dram() {
+        Ok(r) => r,
+        Err(err) => {
+            early_log("[DINOBOOT-STAGE1] FATAL: DRAM attach / peripheral bringup failed: ");
+            early_log(err);
+            early_log("\n");
+            halt_cpu();
+        }
+    };
+    if let Some(fb) = report.framebuffer {
+        attach_fb_console(fb.phys_base, false);
+        early_log("[DINOBOOT-STAGE1] Display & SDMMC1 ready -> loading KERNEL.ELF\n");
     }
 
     let mut core = BootStageCore::new(board);
@@ -171,10 +223,12 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
         Ok(BootStageOutcome::JumpedToKernel(summary)) => {
             match summary.verify_outcome.status {
                 BootVerifyStatus::Verified => {
-                    early_log("[DINOBOOT-STAGE1] Tier-0 verified & HHDM mapped -> executing AArch64 kernel handoff\n");
+                    early_log("[boot/pki] Tier-0 ECDSA P-384 signature VERIFIED\n");
+                    early_log("[DINOBOOT-STAGE1] HHDM mapped -> executing AArch64 kernel handoff\n");
                 }
                 BootVerifyStatus::UnlockedDev => {
-                    early_log("[DINOBOOT-STAGE1] UnlockedDev (UNVERIFIED) & HHDM mapped -> executing AArch64 kernel handoff\n");
+                    early_log("[boot/pki] UnlockedDev (UNVERIFIED developer image)\n");
+                    early_log("[DINOBOOT-STAGE1] HHDM mapped -> executing AArch64 kernel handoff\n");
                 }
             }
             unsafe { handoff::jump_to_kernel(&summary.jump_args) }
@@ -228,15 +282,6 @@ fn boot_qemu_virt(fdt_ptr: u64, fdt: Option<FdtView<'_>>, uart_base: u64) -> ! {
     let qemu_cfg = BootStageConfig {
         profile_id: "nintendo-switch-1-qemu",
         soc_rev: SocRevision::Generic,
-        car_base: 0,
-        pmc_base: 0,
-        emc_base: 0,
-        mc_base: 0,
-        sdmmc_base: 0,
-        dc_base: 0,
-        dsi_base: 0,
-        pmic_i2c_base: 0,
-        pmic_addr: 0,
         memory_training: BootMemoryTrainingConfig {
             enabled: false,
             dram_base,
@@ -246,7 +291,6 @@ fn boot_qemu_virt(fdt_ptr: u64, fdt: Option<FdtView<'_>>, uart_base: u64) -> ! {
             init_khz: 0,
             target_khz: 0,
         },
-        ram_profiles: &[],
         display: BootDisplayConfig::disabled(),
         pmic: BootPmicConfig::disabled(),
         storage: BootStorageConfig {
@@ -256,6 +300,7 @@ fn boot_qemu_virt(fdt_ptr: u64, fdt: Option<FdtView<'_>>, uart_base: u64) -> ! {
             partition_index: 0,
             esp_subdir: "EFI/DINOFORGE",
         },
+        ..BootStageConfig::DEFAULT
     };
 
     let mut aux = TegraAuxMmio::empty();
@@ -308,6 +353,9 @@ pub extern "C" fn stage1_main(fdt_ptr: u64) -> ! {
     let (platform, uart_base, uart_kind) = probe_platform(fdt);
     ACTIVE_UART_BASE.store(uart_base, Ordering::Relaxed);
     ACTIVE_UART_KIND.store(uart_kind, Ordering::Relaxed);
+    if platform == PlatformKind::Tegra210 {
+        try_attach_existing_tegra_fb();
+    }
 
     early_log("[DINOBOOT-STAGE1] AArch64 EL1 online\n");
 

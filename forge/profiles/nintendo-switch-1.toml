@@ -61,7 +61,7 @@ mc_base = 0x70019000
 emc_base = 0x7001B000
 dc_base = 0x54200000
 dsi_base = 0x54300000
-pinmux_base = 0x70000800
+pinmux_base = 0x70003000
 gpio_base = 0x6000D000
 uart_base = 0x70006000
 timer_base = 0x60005000
@@ -216,16 +216,170 @@ enabled = true
 model = "max77620"
 i2c_base = 0x7000D000
 addr = 0x3C
+cpu_pmic_addr = 0x1B
 i2c_bus_khz = 400
 vdd_core_mv = 1125
-vdd_mem_mv = 1100
+vdd_mem_mv = 1125
 vddq_mv = 600
 rails = [
-  { name = "SD0_CORE", reg = 0x16, mv = 1125, enable_val = 0x32, delay_us = 250 },
-  { name = "SD1_DDR", reg = 0x17, mv = 1100, enable_val = 0x28, delay_us = 250 },
-  { name = "LDO0_DSI", reg = 0x23, mv = 1200, enable_val = 0x50, delay_us = 100 },
-  { name = "LDO2_SDMMC", reg = 0x27, mv = 3300, enable_val = 0x74, delay_us = 500 },
+  { name = "SD0_CORE", reg = 0x16, mv = 1125, enable_val = 0x2A, delay_us = 250 },
+  { name = "SD0_CFG", reg = 0x1D, mv = 1125, enable_val = 0x71, delay_us = 100 },
+  { name = "SD1_DDR", reg = 0x17, mv = 1125, enable_val = 0x2A, delay_us = 250 },
+  { name = "SD1_CFG", reg = 0x1E, mv = 1125, enable_val = 0x71, delay_us = 100 },
+  { name = "LDO0_DSI", reg = 0x23, mv = 1200, enable_val = 0xD0, delay_us = 100 },
+  { name = "LDO2_SDMMC", reg = 0x27, mv = 3300, enable_val = 0xF2, delay_us = 500 },
+  { name = "LDO4_RTC", reg = 0x2B, mv = 1000, enable_val = 0xD0, delay_us = 100 },
 ]
+
+# Tegra210 PINMUX_AUX (`0x7000_3000`) boot pad configuration (verified against Hekate pinmux.h)
+[[boot.pins]]
+name = "I2C1_SCL"
+offset = 0x0BC
+value = 0x0040
+
+[[boot.pins]]
+name = "I2C1_SDA"
+offset = 0x0C0
+value = 0x0040
+
+[[boot.pins]]
+name = "I2C5_SCL"
+offset = 0x0DC
+value = 0x0040
+
+[[boot.pins]]
+name = "I2C5_SDA"
+offset = 0x0E0
+value = 0x0040
+
+[[boot.pins]]
+name = "UARTA_TX"
+offset = 0x0E4
+value = 0x0000
+
+[[boot.pins]]
+name = "UARTA_RX"
+offset = 0x0E8
+value = 0x0050
+
+[[boot.pins]]
+name = "UARTA_RTS"
+offset = 0x0EC
+value = 0x0000
+
+[[boot.pins]]
+name = "UARTA_CTS"
+offset = 0x0F0
+value = 0x0050
+
+[[boot.pins]]
+name = "SDMMC1_CLK"
+offset = 0x000
+value = 0x2044
+
+[[boot.pins]]
+name = "SDMMC1_CMD"
+offset = 0x004
+value = 0x2048
+
+[[boot.pins]]
+name = "SDMMC1_DAT3"
+offset = 0x008
+value = 0x2048
+
+[[boot.pins]]
+name = "SDMMC1_DAT2"
+offset = 0x00C
+value = 0x2048
+
+[[boot.pins]]
+name = "SDMMC1_DAT1"
+offset = 0x010
+value = 0x2048
+
+[[boot.pins]]
+name = "SDMMC1_DAT0"
+offset = 0x014
+value = 0x2048
+
+[[boot.pins]]
+name = "DMIC3_CLK"
+offset = 0x0B4
+value = 0x0006
+
+[[boot.pins]]
+name = "LCD_AVDD"
+offset = 0x1D0
+value = 0x0004
+
+[[boot.pins]]
+name = "LCD_AVEE"
+offset = 0x1D4
+value = 0x0004
+
+[[boot.pins]]
+name = "LCD_BL_PWM"
+offset = 0x1FC
+value = 0x0004
+
+[[boot.pins]]
+name = "LCD_BL_EN"
+offset = 0x200
+value = 0x0004
+
+[[boot.pins]]
+name = "LCD_RST"
+offset = 0x204
+value = 0x0004
+
+# Tegra210 GPIO (`0x6000_D000`) boot pin configuration (bank = port/4 * 0x100, port = (port%4) * 4)
+[[boot.gpios]]
+name = "SDMMC1_PWR"
+bank_offset = 0x100
+port_offset = 0x00
+bit = 4
+output = true
+high = true
+
+[[boot.gpios]]
+name = "LCD_EN_AVDD"
+bank_offset = 0x200
+port_offset = 0x00
+bit = 0
+output = true
+high = true
+
+[[boot.gpios]]
+name = "LCD_EN_AVEE"
+bank_offset = 0x200
+port_offset = 0x00
+bit = 1
+output = true
+high = true
+
+[[boot.gpios]]
+name = "LCD_BL_EN"
+bank_offset = 0x500
+port_offset = 0x04
+bit = 0
+output = true
+high = false
+
+[[boot.gpios]]
+name = "LCD_BL_RST"
+bank_offset = 0x500
+port_offset = 0x04
+bit = 1
+output = true
+high = true
+
+[[boot.gpios]]
+name = "LCD_RESET"
+bank_offset = 0x500
+port_offset = 0x04
+bit = 2
+output = true
+high = false
 
 [boot.storage]
 kind = "sdmmc"

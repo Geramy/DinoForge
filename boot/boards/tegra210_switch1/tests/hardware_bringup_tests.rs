@@ -134,8 +134,12 @@ fn pmic_emc_display_and_sdmmc_profile_driven_bringup() {
         sdmmc_base: 0,
         dc_base: dc.as_mut_ptr() as u64,
         dsi_base: dsi.as_mut_ptr() as u64,
+        pinmux_base: 0,
+        gpio_base: 0,
         pmic_i2c_base: i2c.as_mut_ptr() as u64,
         pmic_addr: 0x3C,
+        pins: &[],
+        gpios: &[],
         memory_training: BootMemoryTrainingConfig {
             enabled: true,
             dram_base: 0x8000_0000,
@@ -160,6 +164,7 @@ fn pmic_emc_display_and_sdmmc_profile_driven_bringup() {
         pmic: BootPmicConfig {
             enabled: true,
             i2c_bus_khz: 400,
+            cpu_pmic_addr: 0x1B,
             vdd_core_mv: 1000,
             vdd_mem_mv: 1100,
             vddq_mv: 600,

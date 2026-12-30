@@ -2,8 +2,8 @@
 
 use boot_stage_core::config::{
     BootDisplayConfig, BootMemoryTrainingConfig, BootPmicConfig, BootStageConfig,
-    BootStorageConfig, BootStorageKind, DramType, DramVendor, PmicRegWrite, RamProfile,
-    RegWrite32, SocRevision,
+    BootStorageConfig, BootStorageKind, DramType, DramVendor, GpioPinEntry, PinmuxEntry,
+    PmicRegWrite, RamProfile, RegWrite32, SocRevision,
 };
 
 static SWITCH1_MC_TIMINGS: &[RegWrite32] = &[
@@ -129,10 +129,45 @@ static SWITCH1_RAM_PROFILES: &[RamProfile] = &[
 ];
 
 static SWITCH1_PMIC_WRITES: &[PmicRegWrite] = &[
-    PmicRegWrite { reg: 0x16, value: 0x32, delay_us: 250 },
-    PmicRegWrite { reg: 0x17, value: 0x28, delay_us: 250 },
-    PmicRegWrite { reg: 0x23, value: 0x50, delay_us: 100 },
-    PmicRegWrite { reg: 0x27, value: 0x74, delay_us: 500 },
+    PmicRegWrite { reg: 0x16, value: 0x2A, delay_us: 250 },
+    PmicRegWrite { reg: 0x1D, value: 0x71, delay_us: 100 },
+    PmicRegWrite { reg: 0x17, value: 0x2A, delay_us: 250 },
+    PmicRegWrite { reg: 0x1E, value: 0x71, delay_us: 100 },
+    PmicRegWrite { reg: 0x23, value: 0xD0, delay_us: 100 },
+    PmicRegWrite { reg: 0x27, value: 0xF2, delay_us: 500 },
+    PmicRegWrite { reg: 0x2B, value: 0xD0, delay_us: 100 },
+];
+
+static SWITCH1_BOOT_PINS: &[PinmuxEntry] = &[
+    PinmuxEntry { offset: 0x00BC, value: 0x0040 },
+    PinmuxEntry { offset: 0x00C0, value: 0x0040 },
+    PinmuxEntry { offset: 0x00DC, value: 0x0040 },
+    PinmuxEntry { offset: 0x00E0, value: 0x0040 },
+    PinmuxEntry { offset: 0x00E4, value: 0x0000 },
+    PinmuxEntry { offset: 0x00E8, value: 0x0050 },
+    PinmuxEntry { offset: 0x00EC, value: 0x0000 },
+    PinmuxEntry { offset: 0x00F0, value: 0x0050 },
+    PinmuxEntry { offset: 0x0000, value: 0x2044 },
+    PinmuxEntry { offset: 0x0004, value: 0x2048 },
+    PinmuxEntry { offset: 0x0008, value: 0x2048 },
+    PinmuxEntry { offset: 0x000C, value: 0x2048 },
+    PinmuxEntry { offset: 0x0010, value: 0x2048 },
+    PinmuxEntry { offset: 0x0014, value: 0x2048 },
+    PinmuxEntry { offset: 0x00B4, value: 0x0006 },
+    PinmuxEntry { offset: 0x01D0, value: 0x0004 },
+    PinmuxEntry { offset: 0x01D4, value: 0x0004 },
+    PinmuxEntry { offset: 0x01FC, value: 0x0004 },
+    PinmuxEntry { offset: 0x0200, value: 0x0004 },
+    PinmuxEntry { offset: 0x0204, value: 0x0004 },
+];
+
+static SWITCH1_BOOT_GPIOS: &[GpioPinEntry] = &[
+    GpioPinEntry { bank_offset: 0x0100, port_offset: 0x00, bit: 4, output: true, high: true },
+    GpioPinEntry { bank_offset: 0x0200, port_offset: 0x00, bit: 0, output: true, high: true },
+    GpioPinEntry { bank_offset: 0x0200, port_offset: 0x00, bit: 1, output: true, high: true },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x04, bit: 0, output: true, high: false },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x04, bit: 1, output: true, high: true },
+    GpioPinEntry { bank_offset: 0x0500, port_offset: 0x04, bit: 2, output: true, high: false },
 ];
 
 /// Default `nintendo-switch-1` (`T210` / `T210B01`) hardware profile configuration.
@@ -146,8 +181,12 @@ pub static SWITCH1_BOOT_CONFIG: BootStageConfig = BootStageConfig {
     sdmmc_base: 0x700B_0000,
     dc_base: 0x5420_0000,
     dsi_base: 0x5430_0000,
+    pinmux_base: 0x7000_3000,
+    gpio_base: 0x6000_D000,
     pmic_i2c_base: 0x7000_D000,
     pmic_addr: 0x3C,
+    pins: SWITCH1_BOOT_PINS,
+    gpios: SWITCH1_BOOT_GPIOS,
     memory_training: BootMemoryTrainingConfig {
         enabled: true,
         dram_base: 0x8000_0000,
@@ -172,8 +211,9 @@ pub static SWITCH1_BOOT_CONFIG: BootStageConfig = BootStageConfig {
     pmic: BootPmicConfig {
         enabled: true,
         i2c_bus_khz: 400,
+        cpu_pmic_addr: 0x1B,
         vdd_core_mv: 1125,
-        vdd_mem_mv: 1100,
+        vdd_mem_mv: 1125,
         vddq_mv: 600,
         init_writes: SWITCH1_PMIC_WRITES,
     },

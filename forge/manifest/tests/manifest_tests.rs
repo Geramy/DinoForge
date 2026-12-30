@@ -85,6 +85,11 @@ fn parses_reference_profiles() {
     assert_eq!(sw1.boot.emc_base, Some(0x7001_B000));
     assert_eq!(sw1.boot.dc_base, Some(0x5420_0000));
     assert_eq!(sw1.boot.dsi_base, Some(0x5430_0000));
+    assert_eq!(sw1.boot.pinmux_base, Some(0x7000_3000));
+    assert_eq!(sw1.boot.gpio_base, Some(0x6000_D000));
+    assert_eq!(sw1.boot.pmic.cpu_pmic_addr, Some(0x1B));
+    assert_eq!(sw1.boot.pins.len(), 20);
+    assert_eq!(sw1.boot.gpios.len(), 6);
     assert_eq!(sw1.boot.memory_training.mode, "tegra210_emc");
     assert_eq!(sw1.boot.ram_profiles.len(), 6);
     assert!(
