@@ -15,7 +15,32 @@ mod fat32;
 use kernel_hal::HalError;
 
 /// Maximum number of coalesced contiguous FAT32 extents tracked for `ROOTFS.IMG`.
-pub const MAX_ROOTFS_EXTENTS: usize = 256;
+pub const MAX_ROOTFS_EXTENTS: usize = 512;
+
+/// Compact zero-`alloc` trace of the last `resolve_rootfs_backing` probe for hardware diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootfsProbeTrace {
+    /// 0=unprobed 1=sec0_err 2=raw_dinofs 3=raw_no55aa 4=gpt_dinofs 5=mbr_dinofs
+    /// 6=vbr_err 7=bpb_bad 8=no_efi 9=no_df 10=no_rootfs 11=bad_chain 12=max_exts 13=fat32_ok
+    pub stage: u8,
+    pub mbr_ptype0: u8,
+    pub vbr_spc: u8,
+    pub fat_cands: u8,
+    pub sec0_sig: u16,
+    pub rootfs_extents: u16,
+    pub part_lba: u64,
+    pub boot_log_lba: u64,
+    pub boot_log_secs: u16,
+}
+
+impl RootfsProbeTrace {
+    pub const fn empty() -> Self {
+        Self {
+            stage: 0, mbr_ptype0: 0, vbr_spc: 0, fat_cands: 0, sec0_sig: 0,
+            rootfs_extents: 0, part_lba: 0, boot_log_lba: 0, boot_log_secs: 0,
+        }
+    }
+}
 
 pub(super) const SECTOR_SIZE: usize = 512;
 const DINOFS_MAGIC: [u8; 8] = *b"DINOFS01";
@@ -162,105 +187,111 @@ impl RootfsBacking {
 }
 
 /// Probes raw SD/eMMC sectors to resolve the safest and most specific DinoFS backing volume.
-pub fn resolve_rootfs_backing<F>(total_device_sectors: u64, mut read_raw: F) -> RootfsBacking
+pub fn resolve_rootfs_backing<F>(total_device_sectors: u64, read_raw: F) -> RootfsBacking
 where
     F: FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<(), HalError>,
 {
+    resolve_rootfs_backing_traced(total_device_sectors, read_raw).0
+}
+
+/// Like [`resolve_rootfs_backing`], also returning a [`RootfsProbeTrace`] of the exact probe step.
+pub fn resolve_rootfs_backing_traced<F>(
+    total_device_sectors: u64,
+    mut read_raw: F,
+) -> (RootfsBacking, RootfsProbeTrace)
+where
+    F: FnMut(u64, &mut [u8; SECTOR_SIZE]) -> Result<(), HalError>,
+{
+    let mut trace = RootfsProbeTrace::empty();
     let mut sec0 = [0u8; SECTOR_SIZE];
     if read_raw(0, &mut sec0).is_err() {
-        return RootfsBacking::detached_ram(total_device_sectors.max(2048));
+        trace.stage = 1;
+        return (RootfsBacking::detached_ram(total_device_sectors.max(2048)), trace);
     }
+    trace.sec0_sig = u16::from_le_bytes([sec0[510], sec0[511]]);
+    trace.mbr_ptype0 = sec0[446 + 4];
 
     if has_dinofs_at(0, Some(&sec0), &mut read_raw) {
-        return RootfsBacking::raw(total_device_sectors);
+        trace.stage = 2;
+        return (RootfsBacking::raw(total_device_sectors), trace);
     }
 
     if sec0[510] != 0x55 || sec0[511] != 0xAA {
-        return RootfsBacking::raw(total_device_sectors);
+        trace.stage = 3;
+        return (RootfsBacking::raw(total_device_sectors), trace);
     }
 
-    let mut fat_candidates = [None::<u64>; 6];
+    let mut fat_candidates = [None::<u64>; 8];
     let mut fat_cand_len = 0usize;
 
     if sec0[446 + 4] == 0xEE {
         if let Some(backing) =
             probe_gpt_partitions(&mut read_raw, &mut fat_candidates, &mut fat_cand_len)
         {
-            return backing;
+            trace.stage = 4;
+            trace.part_lba = backing.lba_offset;
+            return (backing, trace);
         }
     } else {
         for idx in [1usize, 2, 3, 0] {
             let off = 446 + idx * 16;
             let ptype = sec0[off + 4];
-            let first_lba = u32::from_le_bytes([
-                sec0[off + 8],
-                sec0[off + 9],
-                sec0[off + 10],
-                sec0[off + 11],
-            ]) as u64;
-            let count = u32::from_le_bytes([
-                sec0[off + 12],
-                sec0[off + 13],
-                sec0[off + 14],
-                sec0[off + 15],
-            ]) as u64;
-            if ptype != 0
-                && first_lba > 0
-                && count >= 16
-                && has_dinofs_at(first_lba, None, &mut read_raw)
-            {
-                return RootfsBacking::partition(first_lba, count);
+            let first_lba = u32::from_le_bytes([sec0[off + 8], sec0[off + 9], sec0[off + 10], sec0[off + 11]]) as u64;
+            let count = u32::from_le_bytes([sec0[off + 12], sec0[off + 13], sec0[off + 14], sec0[off + 15]]) as u64;
+            if ptype != 0 && first_lba > 0 && count >= 16 && has_dinofs_at(first_lba, None, &mut read_raw) {
+                trace.stage = 5;
+                trace.part_lba = first_lba;
+                return (RootfsBacking::partition(first_lba, count), trace);
             }
         }
-        for idx in 0..4usize {
-            let off = 446 + idx * 16;
-            let ptype = sec0[off + 4];
-            let first_lba = u32::from_le_bytes([
-                sec0[off + 8],
-                sec0[off + 9],
-                sec0[off + 10],
-                sec0[off + 11],
-            ]) as u64;
-            if ptype != 0
-                && ptype != 0xEE
-                && first_lba > 0
-                && (idx == 0 || matches!(ptype, 0x0B | 0x0C | 0x0E | 0xEF))
-            {
-                push_unique(&mut fat_candidates, &mut fat_cand_len, first_lba);
-            }
-        }
-        for idx in 0..4usize {
-            let off = 446 + idx * 16;
-            let ptype = sec0[off + 4];
-            let first_lba = u32::from_le_bytes([
-                sec0[off + 8],
-                sec0[off + 9],
-                sec0[off + 10],
-                sec0[off + 11],
-            ]) as u64;
-            if ptype != 0 && ptype != 0xEE && first_lba > 0 {
-                push_unique(&mut fat_candidates, &mut fat_cand_len, first_lba);
+        for pass in 0..2 {
+            for idx in 0..4usize {
+                let off = 446 + idx * 16;
+                let ptype = sec0[off + 4];
+                let first_lba = u32::from_le_bytes([sec0[off + 8], sec0[off + 9], sec0[off + 10], sec0[off + 11]]) as u64;
+                let prefer = idx == 0 || matches!(ptype, 0x0B | 0x0C | 0x0E | 0xEF);
+                if ptype != 0 && ptype != 0xEE && first_lba > 0 && (pass == 1 || prefer) {
+                    push_unique(&mut fat_candidates, &mut fat_cand_len, first_lba);
+                }
             }
         }
     }
 
     push_unique(&mut fat_candidates, &mut fat_cand_len, 0);
+    trace.fat_cands = fat_cand_len as u8;
 
     let mut fallback_boot_log: Option<RootfsExtent> = None;
     for cand in fat_candidates[..fat_cand_len].iter().flatten() {
-        let (rootfs_opt, log_opt) = fat32::probe_fat32_rootfs_and_log(*cand, &mut read_raw);
-        if let Some(backing) = rootfs_opt {
-            return backing;
+        let (rootfs_opt, log_opt, fstage, spc) = fat32::probe_fat32_rootfs_and_log(*cand, &mut read_raw);
+        if fstage > trace.stage {
+            trace.stage = fstage;
+            trace.part_lba = *cand;
+            trace.vbr_spc = spc;
         }
-        if fallback_boot_log.is_none() {
-            fallback_boot_log = log_opt;
+        if let Some(ext) = log_opt
+            && fallback_boot_log.is_none()
+        {
+            fallback_boot_log = Some(ext);
+            trace.boot_log_lba = ext.phys_lba;
+            trace.boot_log_secs = ext.sector_count.min(u16::MAX as u64) as u16;
+        }
+        if let Some(backing) = rootfs_opt {
+            trace.stage = 13;
+            trace.part_lba = *cand;
+            trace.vbr_spc = spc;
+            trace.rootfs_extents = backing.extent_count.min(u16::MAX as usize) as u16;
+            if let Some(ext) = backing.boot_log_extent {
+                trace.boot_log_lba = ext.phys_lba;
+                trace.boot_log_secs = ext.sector_count.min(u16::MAX as u64) as u16;
+            }
+            return (backing, trace);
         }
     }
 
     // Safety guarantee: NEVER overwrite an MBR/GPT/FAT32 SD card with DinoFs::format().
     let mut detached = RootfsBacking::detached_ram(total_device_sectors.max(2048));
     detached.boot_log_extent = fallback_boot_log;
-    detached
+    (detached, trace)
 }
 
 fn push_unique(arr: &mut [Option<u64>], len: &mut usize, val: u64) {
@@ -337,9 +368,8 @@ where
             continue;
         }
         let count = last_lba - first_lba + 1;
-        if idx == 0 {
-            push_unique(fat_candidates, fat_cand_len, first_lba);
-        }
+        // Consider all non-empty GPT partitions (e.g. macOS GPT puts FAT32 at idx 1 after a 200 MiB ESP).
+        push_unique(fat_candidates, fat_cand_len, first_lba);
         if count >= 16 && has_dinofs_at(first_lba, None, read_raw) {
             return Some(RootfsBacking::partition(first_lba, count));
         }

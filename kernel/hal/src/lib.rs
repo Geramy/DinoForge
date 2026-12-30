@@ -12,7 +12,7 @@ pub mod mmio;
 pub mod platform;
 
 pub use addr::{CpuId, HalError, PhysAddr, VirtAddr};
-pub use boot_log::{BootLogStats, KERNEL_BOOT_LOG_CAPACITY};
+pub use boot_log::{BootLogStats, KERNEL_BOOT_DIAG_CAPACITY, KERNEL_BOOT_LOG_CAPACITY};
 pub use crc::crc32c_sw;
 pub use memory::{
     DmaCoherency, FrameAllocator, MemoryType, PageFlags, PageSize, PageTable, VmLayout, VmRegions,

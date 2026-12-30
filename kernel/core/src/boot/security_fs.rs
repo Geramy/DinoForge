@@ -147,16 +147,21 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
     let mut mounted_fs: Option<DinoFs> = None;
     let mut blk_sectors = 0u64;
     let mut blk_diag = 0u64;
+    let mut mount_err: Option<HalError> = None;
+    let mut blk_detail = [0u8; 256];
+    let mut blk_detail_len = 0usize;
     let fs_res: Option<Result<(u64, u32, usize, bool), HalError>> =
         if let Some(blk) = devices.boot_block_mut() {
             blk_sectors = blk.sector_count();
             blk_diag = blk.diag_bits();
             let init_res = match DinoFs::mount(blk) {
                 Ok(existing) => Ok((existing, true)),
-                Err(_) => {
+                Err(e) => {
+                    mount_err = Some(e);
                     DinoFs::format(blk, P::Info::NUM_CORES as u32).map(|fresh| (fresh, false))
                 }
             };
+            blk_detail_len = blk.format_diag(&mut blk_detail);
             Some(init_res.map(|(mut fs, pre_populated)| {
                 if pre_populated
                     && let Some(vk) = provisioned_vol_key
@@ -203,6 +208,10 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
         };
 
     let mut con = PlatformConsole(devices);
+    let detail_str = core::str::from_utf8(&blk_detail[..blk_detail_len]).unwrap_or("");
+    if !detail_str.is_empty() {
+        let _ = writeln!(con, "[blkdiag]  {}", detail_str);
+    }
     match fs_res {
         Some(Ok((generation, ags, n, pre_populated))) => {
             let msg = core::str::from_utf8(&read_buf[..n]).unwrap_or("<bin>");
@@ -211,17 +220,42 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
                 "[dinofs]   OK gen={} alloc_groups={} pre_populated={} sectors={} diag=0x{:x} crc32c_hw=true motd={:?}",
                 generation, ags, pre_populated, blk_sectors, blk_diag, msg
             );
+            super::boot_log::record_diag_dinofs(
+                true,
+                pre_populated,
+                generation,
+                blk_sectors,
+                blk_diag,
+                mount_err,
+                None,
+                detail_str,
+            );
         }
         Some(Err(e)) => {
-            let _ = writeln!(con, "[dinofs]   FAIL: {:?}", e);
+            let _ = writeln!(con, "[dinofs]   FAIL: {:?} sectors={} diag=0x{:x}", e, blk_sectors, blk_diag);
+            super::boot_log::record_diag_dinofs(
+                false,
+                false,
+                0,
+                blk_sectors,
+                blk_diag,
+                mount_err,
+                Some(e),
+                detail_str,
+            );
         }
         None => {}
     }
-    if let Some(ref mut fs) = mounted_fs
-        && let Some(blk) = devices.boot_block_mut()
-    {
-        let report = super::boot_log::persist_boot_log_on_mount(fs, blk);
-        super::boot_log::emit_persist_report(devices, report);
+    if let Some(blk) = devices.boot_block_mut() {
+        if let Some(ref mut fs) = mounted_fs {
+            let report = super::boot_log::persist_boot_log_on_mount(fs, blk);
+            super::boot_log::emit_persist_report(devices, report);
+        } else {
+            // Even when DinoFS mount/format failed, still attempt safe in-place FAT32 BOOT.LOG mirror!
+            let mirrored = super::boot_log::mirror_boot_log_only(blk);
+            let mut con = PlatformConsole(devices);
+            let _ = writeln!(con, "[bootlog]  unmounted fat32_mirror={}", mirrored);
+        }
     }
     mounted_fs
 }

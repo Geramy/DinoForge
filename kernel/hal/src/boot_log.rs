@@ -9,6 +9,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Total static capture capacity (`64 KiB`).
 pub const KERNEL_BOOT_LOG_CAPACITY: usize = 64 * 1024;
+/// Compact static diagnostic summary capacity (`1 KiB`) for `/proc/bootdiag`.
+pub const KERNEL_BOOT_DIAG_CAPACITY: usize = 1024;
 
 /// Snapshot metadata returned alongside copied boot-log bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub struct BootLogStats {
 struct BootLogState {
     buf: [u8; KERNEL_BOOT_LOG_CAPACITY],
     len: usize,
+    diag_buf: [u8; KERNEL_BOOT_DIAG_CAPACITY],
+    diag_len: usize,
     early_bytes: usize,
     kernel_bytes: usize,
     dropped_bytes: usize,
@@ -33,6 +37,8 @@ impl BootLogState {
         Self {
             buf: [0u8; KERNEL_BOOT_LOG_CAPACITY],
             len: 0,
+            diag_buf: [0u8; KERNEL_BOOT_DIAG_CAPACITY],
+            diag_len: 0,
             early_bytes: 0,
             kernel_bytes: 0,
             dropped_bytes: 0,
@@ -165,6 +171,33 @@ pub fn append_kernel(bytes: &[u8]) {
     KERNEL_BOOT_LOG.with_lock(|st| st.append(bytes, false));
 }
 
+/// Appends concise diagnostic lines into the dedicated `/proc/bootdiag` summary buffer.
+#[inline]
+pub fn append_diag(bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    KERNEL_BOOT_LOG.with_lock(|st| {
+        let avail = KERNEL_BOOT_DIAG_CAPACITY.saturating_sub(st.diag_len);
+        let take = bytes.len().min(avail);
+        if take > 0 {
+            st.diag_buf[st.diag_len..st.diag_len + take].copy_from_slice(&bytes[..take]);
+            st.diag_len += take;
+        }
+    });
+}
+
+/// Copies the compact `/proc/bootdiag` summary into `dst` and returns the byte count copied.
+pub fn snapshot_diag(dst: &mut [u8]) -> usize {
+    KERNEL_BOOT_LOG.with_lock(|st| {
+        let take = st.diag_len.min(dst.len());
+        if take > 0 {
+            dst[..take].copy_from_slice(&st.diag_buf[..take]);
+        }
+        take
+    })
+}
+
 /// Copies the current captured boot log into `dst` and returns `(copied_len, stats)`.
 pub fn snapshot(dst: &mut [u8]) -> (usize, BootLogStats) {
     KERNEL_BOOT_LOG.with_lock(|st| {
@@ -185,6 +218,7 @@ pub fn stats() -> BootLogStats {
 pub fn reset_for_test() {
     KERNEL_BOOT_LOG.with_lock(|st| {
         st.len = 0;
+        st.diag_len = 0;
         st.early_bytes = 0;
         st.kernel_bytes = 0;
         st.dropped_bytes = 0;

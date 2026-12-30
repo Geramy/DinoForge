@@ -2,9 +2,56 @@
 
 use super::regs::{MmioSdhciBus, SDMMC_SECTOR_SIZE, SdhciBus, TegraSdmmcSlot};
 use super::{MAX_SDHCI_MULTI_SECTORS, TegraSdmmcCore, TegraSdmmcDevice};
+use crate::rootfs_backing::RootfsProbeTrace;
+use core::fmt::{self, Write as _};
 use core::sync::atomic::{Ordering, fence};
 use kernel_driver_kit::block_crtp::{BlockEngine, BlockHw};
 use kernel_hal::{DmaCoherency, HalError, VirtAddr};
+
+/// Compact `#![no_std]` live SDMMC1 hardware & probe diagnostic state for `/proc/bootdiag`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SdmmcDiagState {
+    pub init_present: u32,
+    pub init_pwr: u8,
+    pub init_clk: u16,
+    pub init_host_ctrl: u8,
+    pub init_ctrl2: u16,
+    pub last_err_stage: u8, // 0=none 1=inhibit 2=cmd_err 3=cmd_to 4=data_err 5=data_to
+    pub last_err_op: u8,
+    pub last_err_int_st: u32,
+    pub last_err_present: u32,
+    pub last_err_lba: u32,
+    pub read_errs: u32,
+    pub write_errs: u32,
+    pub probe: RootfsProbeTrace,
+}
+
+impl SdmmcDiagState {
+    pub const fn empty() -> Self {
+        Self {
+            init_present: 0, init_pwr: 0, init_clk: 0, init_host_ctrl: 0, init_ctrl2: 0,
+            last_err_stage: 0, last_err_op: 0, last_err_int_st: 0, last_err_present: 0,
+            last_err_lba: 0, read_errs: 0, write_errs: 0, probe: RootfsProbeTrace::empty(),
+        }
+    }
+}
+
+struct SliceBufWriter<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl fmt::Write for SliceBufWriter<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let avail = self.buf.len().saturating_sub(self.len);
+        let take = s.len().min(avail);
+        if take > 0 {
+            self.buf[self.len..self.len + take].copy_from_slice(&s.as_bytes()[..take]);
+            self.len += take;
+        }
+        Ok(())
+    }
+}
 
 impl<B: SdhciBus> BlockHw for TegraSdmmcCore<B> {
     fn hw_sector_size(&self) -> u32 {
@@ -143,6 +190,42 @@ impl<B: SdhciBus> BlockHw for TegraSdmmcCore<B> {
             | (tuned_bit << 43)
             | ((kind_id & 0xF) << 44)
             | (exts << 48)
+    }
+
+    fn hw_format_diag(&self, out: &mut [u8]) -> usize {
+        let d = &self.diag;
+        let p = &d.probe;
+        let mut w = SliceBufWriter { buf: out, len: 0 };
+        let _ = write!(
+            w,
+            "sdmmc live={} sdhc={} kind={} probe={} part={} sig=0x{:04x} pt0=0x{:02x} spc={} \
+             exts={} log={}@{} pwr=0x{:02x} clk=0x{:04x} hc=0x{:02x} hc2=0x{:04x} \
+             pres=0x{:x} err={}:op{}:st=0x{:x}:pr=0x{:x}:lba={} rerr={} werr={}",
+            self.live_card as u8,
+            self.sdhc as u8,
+            self.backing.kind() as u8,
+            p.stage,
+            p.part_lba,
+            p.sec0_sig,
+            p.mbr_ptype0,
+            p.vbr_spc,
+            self.backing.extent_count(),
+            p.boot_log_secs,
+            p.boot_log_lba,
+            d.init_pwr,
+            d.init_clk,
+            d.init_host_ctrl,
+            d.init_ctrl2,
+            d.init_present,
+            d.last_err_stage,
+            d.last_err_op,
+            d.last_err_int_st,
+            d.last_err_present,
+            d.last_err_lba,
+            d.read_errs,
+            d.write_errs,
+        );
+        w.len
     }
 
     fn hw_write_boot_log_mirror(&mut self, bytes: &[u8]) -> bool {

@@ -2,13 +2,50 @@
 //! + optional FAT32 `EFI/DINOFORGE/BOOT.LOG` mirror flush.
 
 use alloc::vec;
-use core::fmt::Write;
+use core::fmt::{self, Write};
 use kernel_dino_fs::DinoFs;
 use kernel_hal::{
-    BlockDevice, BootLogStats, KERNEL_BOOT_LOG_CAPACITY, PlatformConsole, PlatformDevices,
-    boot_log as hal_boot_log,
+    BlockDevice, BootLogStats, HalError, KERNEL_BOOT_LOG_CAPACITY, PlatformConsole,
+    PlatformDevices, boot_log as hal_boot_log,
 };
 use runtime_abi::{BOOT_LOG_HANDOFF_VADDR, BootInfo, read_raw_boot_log_ring};
+
+struct BootDiagWriter;
+impl fmt::Write for BootDiagWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        hal_boot_log::append_diag(s.as_bytes());
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_diag_dinofs(
+    ok: bool,
+    pre_populated: bool,
+    generation: u64,
+    sectors: u64,
+    diag: u64,
+    mount_err: Option<HalError>,
+    final_err: Option<HalError>,
+    blk_detail: &str,
+) {
+    let mut w = BootDiagWriter;
+    let _ = writeln!(
+        w,
+        "[bootdiag] dinofs ok={} pre_pop={} gen={} sectors={} diag=0x{:x} merr={:?} ferr={:?}",
+        ok, pre_populated, generation, sectors, diag, mount_err, final_err
+    );
+    if !blk_detail.is_empty() {
+        let _ = writeln!(w, "[bootdiag] {}", blk_detail);
+    }
+}
+
+/// Attempts the safe in-place FAT32 `EFI/DINOFORGE/BOOT.LOG` mirror even when DinoFS failed to mount.
+pub(super) fn mirror_boot_log_only<B: BlockDevice>(blk: &mut B) -> bool {
+    let mut snap = vec![0u8; KERNEL_BOOT_LOG_CAPACITY];
+    let (len, _) = hal_boot_log::snapshot(&mut snap);
+    len > 0 && blk.write_boot_log_mirror(&snap[..len])
+}
 
 /// Canonical DinoFS relative path for the active boot log (`/var/log/boot.log`).
 pub const DINOFS_BOOT_LOG_PATH: &str = "var/log/boot.log";
@@ -136,18 +173,33 @@ pub(super) fn flush_boot_log_mounted<P: PlatformDevices>(
 ) -> (BootLogStats, bool, bool, u64) {
     let mut snap = vec![0u8; KERNEL_BOOT_LOG_CAPACITY];
     let (len, stats) = hal_boot_log::snapshot(&mut snap);
-    if len == 0 {
-        return (stats, false, false, 0);
-    }
     let (mut fs_ok, mut fat32_ok, mut diag) = (false, false, 0u64);
+    let mut blk_detail = [0u8; 256];
+    let mut blk_detail_len = 0usize;
     let dev_ptr = (devices as *mut P) as usize;
     crate::syscall::fs::with_fs_blk::<P, _>(dev_ptr, |fs_opt, blk_opt| {
-        if let (Some(fs), Some(blk)) = (fs_opt, blk_opt) {
+        if let Some(blk) = blk_opt {
             diag = blk.diag_bits();
-            ensure_var_log_dirs(fs, blk);
-            fs_ok = fs.write_file(blk, DINOFS_BOOT_LOG_PATH, &snap[..len], 0).is_ok();
-            fat32_ok = blk.write_boot_log_mirror(&snap[..len]);
+            if len > 0 {
+                if let Some(fs) = fs_opt {
+                    ensure_var_log_dirs(fs, blk);
+                    fs_ok = fs.write_file(blk, DINOFS_BOOT_LOG_PATH, &snap[..len], 0).is_ok();
+                }
+                fat32_ok = blk.write_boot_log_mirror(&snap[..len]);
+            }
+            blk_detail_len = blk.format_diag(&mut blk_detail);
         }
     });
+    let mut w = BootDiagWriter;
+    let _ = writeln!(
+        w,
+        "[bootdiag] bootlog bytes={} early={} kern={} fs={} fat32_mirror={} diag=0x{:x}",
+        stats.total_bytes, stats.early_bytes, stats.kernel_bytes, fs_ok, fat32_ok, diag
+    );
+    if blk_detail_len > 0
+        && let Ok(detail) = core::str::from_utf8(&blk_detail[..blk_detail_len])
+    {
+        let _ = writeln!(w, "[bootdiag] post_flush {}", detail);
+    }
     (stats, fs_ok, fat32_ok, diag)
 }

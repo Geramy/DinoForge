@@ -107,4 +107,12 @@ fn persists_boot_log_to_dinofs_rotates_prev_and_mirrors() {
         core::str::from_utf8(&read_buf[..n2]).unwrap(),
         "[DINOBOOT-STAGE1] boot2\n[kernel] boot2 online\n"
     );
+
+    boot_log::append_diag(b"[bootdiag] dinofs ok=true pre_pop=true\n");
+    let mut diag_buf = [0u8; 128];
+    let dn = boot_log::snapshot_diag(&mut diag_buf);
+    assert_eq!(
+        core::str::from_utf8(&diag_buf[..dn]).unwrap(),
+        "[bootdiag] dinofs ok=true pre_pop=true\n"
+    );
 }

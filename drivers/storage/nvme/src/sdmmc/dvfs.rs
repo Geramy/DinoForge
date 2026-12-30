@@ -71,15 +71,18 @@ impl SdmmcSpeedMode {
         }
     }
 
-    /// SDHCI 8-bit base clock divider assuming 204 MHz Tegra210 SDMMC1 source clock.
+    /// SDHCI 8-bit clock divider relative to the boot-inherited `base` source clock frequency.
     #[inline]
-    const fn sdhci_div(self) -> u16 {
-        match self {
-            Self::UhsSdr104 => 0x00,
-            Self::UhsSdr50 => 0x01,
-            Self::HighSpeed50 => 0x02,
-            Self::DefaultSpeed25 => 0x04,
+    const fn sdhci_div_from_base(self, base: Self) -> u16 {
+        let base_khz = base.freq_khz();
+        let target_khz = self.freq_khz();
+        if target_khz >= base_khz || target_khz == 0 {
+            return 0x00;
         }
+        // SDHCI divides base clock by `2 * div` for `div >= 1`.
+        let ratio = base_khz.div_ceil(target_khz);
+        let div = ratio.div_ceil(2);
+        if div > 0xFF { 0xFF } else { div as u16 }
     }
 }
 
@@ -226,7 +229,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             self.bus.write8(SDHCI_HOST_CTRL, updated);
         }
 
-        let div_clk = ((desired.sdhci_div() & 0xFF) << 8) | SDHCI_CLK_INT_EN;
+        let div_clk = ((desired.sdhci_div_from_base(self.clock.max_mode) & 0xFF) << 8) | SDHCI_CLK_INT_EN;
         self.bus.write16(SDHCI_CLK_CTRL, div_clk);
         self.wait_clk_int_stable();
         self.bus

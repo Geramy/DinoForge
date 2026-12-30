@@ -35,6 +35,9 @@ pub trait BlockHw: DriverMeta {
     fn hw_diag_bits(&self) -> u64 {
         0
     }
+    fn hw_format_diag(&self, _out: &mut [u8]) -> usize {
+        0
+    }
     fn hw_write_boot_log_mirror(&mut self, _bytes: &[u8]) -> bool {
         false
     }
@@ -244,6 +247,10 @@ impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
 
     fn diag_bits(&self) -> u64 {
         self.hw.hw_diag_bits()
+    }
+
+    fn format_diag(&self, out: &mut [u8]) -> usize {
+        self.hw.hw_format_diag(out)
     }
 
     fn write_boot_log_mirror(&mut self, bytes: &[u8]) -> bool {

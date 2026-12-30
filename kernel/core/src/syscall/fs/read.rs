@@ -143,6 +143,29 @@ pub(crate) fn handle_fs_read<P: PlatformDevices>(a0: u64, a1: u64, a2: u64, a3: 
     } else {
         a3 as usize
     };
+    if name_owned == "proc/bootdiag" || name_owned == "proc/bootlog" {
+        let mut snap = if name_owned == "proc/bootdiag" {
+            alloc::vec![0u8; kernel_hal::KERNEL_BOOT_DIAG_CAPACITY]
+        } else {
+            alloc::vec![0u8; kernel_hal::KERNEL_BOOT_LOG_CAPACITY]
+        };
+        let total = if name_owned == "proc/bootdiag" {
+            kernel_hal::boot_log::snapshot_diag(&mut snap)
+        } else {
+            kernel_hal::boot_log::snapshot(&mut snap).0
+        };
+        let n = if read_offset < total {
+            let take = (total - read_offset).min(user_out.len());
+            user_out[..take].copy_from_slice(&snap[read_offset..read_offset + take]);
+            take
+        } else {
+            0
+        };
+        if use_cursor {
+            advance_read_cursor(cap_id, cur_offset, n);
+        }
+        return n as isize;
+    }
     sync_write_cache_mount();
     let cached_read = FILE_WRITE_CACHE
         .lock()

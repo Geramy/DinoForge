@@ -1261,3 +1261,63 @@ fn tegra_sdmmc_3v3_caps_and_idle_sdclk_gating_with_auto_ungate_on_io() {
     assert_eq!(rx, tx);
     assert_eq!(dev_hs.hw.bus().ordering_violations, 0);
 }
+
+#[test]
+fn tegra_sdmmc_gpt_partition_1_fat32_rootfs_and_format_diag() {
+    // Build a FAT32 disk at LBA 2048, then convert LBA 0..2 into a GPT disk where
+    // GPT entry 0 is an empty 200 MiB-style EFI partition (LBA 34..2047) and
+    // GPT entry 1 is the FAT32 data partition at LBA 2048..4095 (macOS Disk Utility layout).
+    let mut rootfs_img = vec![0u8; 64 * 512];
+    rootfs_img[8 * 512..8 * 512 + 8].copy_from_slice(b"DINOFS01");
+    rootfs_img[8 * 512 + 8..8 * 512 + 12].copy_from_slice(&4u32.to_le_bytes());
+    rootfs_img[8 * 512 + 12..8 * 512 + 16].copy_from_slice(&4096u32.to_le_bytes());
+
+    let mut disk = build_mbr_fat32_disk_ex(8, 0, 0x0C, Some(&rootfs_img), Some(64 * 1024));
+    // Protective MBR at LBA 0
+    disk[446..510].fill(0);
+    disk[446 + 4] = 0xEE;
+    disk[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+    disk[446 + 12..446 + 16].copy_from_slice(&8191u32.to_le_bytes());
+    disk[510] = 0x55;
+    disk[511] = 0xAA;
+
+    // GPT header at LBA 1
+    let hdr = &mut disk[512..1024];
+    hdr.fill(0);
+    hdr[0..8].copy_from_slice(b"EFI PART");
+    hdr[72..80].copy_from_slice(&2u64.to_le_bytes()); // partition array at LBA 2
+    hdr[80..84].copy_from_slice(&4u32.to_le_bytes()); // 4 entries
+    hdr[84..88].copy_from_slice(&128u32.to_le_bytes()); // 128 bytes/entry
+
+    // GPT entry 0 (empty ESP at LBA 34..2047)
+    let e0 = &mut disk[1024..1152];
+    e0[0..16].copy_from_slice(&[0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]);
+    e0[32..40].copy_from_slice(&34u64.to_le_bytes());
+    e0[40..48].copy_from_slice(&2047u64.to_le_bytes());
+
+    // GPT entry 1 (FAT32 volume at LBA 2048..4095)
+    let e1 = &mut disk[1152..1280];
+    e1[0..16].copy_from_slice(&[0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7]);
+    e1[32..40].copy_from_slice(&2048u64.to_le_bytes());
+    e1[40..48].copy_from_slice(&4095u64.to_le_bytes());
+
+    let bus = MockSdhciController::new(disk, true);
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+
+    assert_eq!(dev.hw.backing_kind(), RootfsBackingKind::Fat32Image);
+    let trace = dev.hw.probe_trace();
+    assert_eq!(trace.stage, 13);
+    assert_eq!(trace.part_lba, 2048);
+    assert_eq!(trace.mbr_ptype0, 0xEE);
+    assert_eq!(trace.vbr_spc, 8);
+    assert!(trace.boot_log_secs > 0);
+
+    let mut diag_buf = [0u8; 256];
+    let n = dev.format_diag(&mut diag_buf);
+    let diag_str = core::str::from_utf8(&diag_buf[..n]).expect("valid UTF-8 diag");
+    assert!(diag_str.contains("sdmmc live=1"), "diag={diag_str}");
+    assert!(diag_str.contains("kind=3 probe=13 part=2048"), "diag={diag_str}");
+    assert!(diag_str.contains("pt0=0xee spc=8"), "diag={diag_str}");
+    assert!(dev.write_boot_log_mirror(b"[test] gpt part1 mirror ok\n"));
+}

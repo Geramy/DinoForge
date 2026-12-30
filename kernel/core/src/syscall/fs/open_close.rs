@@ -99,6 +99,24 @@ pub(crate) fn handle_fs_open<P: PlatformDevices>(a0: u64, a1: u64, a2: u64, a3: 
     let dev_ptr = st.devices_ptr;
     drop(st);
 
+    // Virtual read-only kernel boot diagnostic files (always readable even if DinoFS failed to mount).
+    if matches!(name.as_str(), "proc/bootdiag" | "proc/bootlog") {
+        if write_req {
+            return Errno::Perm as isize;
+        }
+        let rights = CapRights(CapRights::READ.0 | CapRights::TRANSFER.0);
+        let obj = CapObject::File { name: name_arr, name_len, flags, offset: 0 };
+        let cid = {
+            let mut st = SYSCALL_STATE.lock();
+            let Some(cid) = st.caps.insert_with_flags(obj, rights, fd_flags) else {
+                return Errno::NoMem as isize;
+            };
+            cid
+        };
+        register_cap_for_pid(pid, cid, obj, rights, fd_flags);
+        return cid.0 as isize;
+    }
+
     sync_write_cache_mount();
     let cached_exists = FILE_WRITE_CACHE.lock().contains(&name);
     let fs_meta = match with_fs_ref(|fs| fs.map(|f| f.stat_file_ex(&name))) {

@@ -14,7 +14,9 @@ pub use dvfs::*;
 pub use regs::*;
 pub use tuning::*;
 
-use crate::rootfs_backing::{RootfsBacking, RootfsBackingKind, resolve_rootfs_backing};
+use crate::rootfs_backing::{
+    RootfsBacking, RootfsBackingKind, RootfsProbeTrace, resolve_rootfs_backing_traced,
+};
 use kernel_driver_kit::block_crtp::BlockEngine;
 use kernel_driver_kit::{DriverKind, DriverMeta};
 use kernel_hal::HalError;
@@ -33,6 +35,7 @@ pub struct TegraSdmmcCore<B: SdhciBus> {
     pub(super) sdhc: bool,
     pub(super) rca: u16,
     pub(super) init_diag: u64,
+    pub(super) diag: SdmmcDiagState,
     pub(super) tuning: SdmmcTuningState,
     pub(super) clock: SdmmcClockState,
     pub(super) backing: RootfsBacking,
@@ -79,6 +82,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             sdhc: true,
             rca: 0,
             init_diag: 0,
+            diag: SdmmcDiagState::empty(),
             tuning: SdmmcTuningState::default_speed(),
             clock: SdmmcClockState::default_speed(),
             backing: RootfsBacking::unprobed(total_blocks),
@@ -103,6 +107,8 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
     pub const fn tuning_state(&self) -> SdmmcTuningState { self.tuning }
     pub const fn backing_kind(&self) -> RootfsBackingKind { self.backing.kind() }
     pub const fn backing(&self) -> &RootfsBacking { &self.backing }
+    pub const fn probe_trace(&self) -> RootfsProbeTrace { self.diag.probe }
+    pub const fn diag_state(&self) -> SdmmcDiagState { self.diag }
     pub fn bus(&self) -> &B { &self.bus }
     pub fn bus_mut(&mut self) -> &mut B { &mut self.bus }
     pub const fn last_cmd_opcode(&self) -> u8 { self.last_cmd_opcode }
@@ -147,22 +153,24 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             return self.backing.kind();
         }
         let total = self.total_blocks;
-        let resolved = resolve_rootfs_backing(total, |phys_lba, out| {
+        let (resolved, trace) = resolve_rootfs_backing_traced(total, |phys_lba, out| {
             self.read_raw_blocks_live(phys_lba, 1, out)
         });
         if resolved.kind() == RootfsBackingKind::DetachedRam && self.sdhc {
             // Reused Stage-0/Stage-1 controller may hold a <= 2 GiB SDSC (byte-addressed) card;
             // retry partition/FAT32 resolution with byte addressing (`sdhc = false`).
             self.sdhc = false;
-            let sdsc_resolved = resolve_rootfs_backing(total, |phys_lba, out| {
+            let (sdsc_resolved, sdsc_trace) = resolve_rootfs_backing_traced(total, |phys_lba, out| {
                 self.read_raw_blocks_live(phys_lba, 1, out)
             });
             if sdsc_resolved.kind() != RootfsBackingKind::DetachedRam {
+                self.diag.probe = sdsc_trace;
                 self.backing = sdsc_resolved;
                 return self.backing.kind();
             }
             self.sdhc = true;
         }
+        self.diag.probe = trace;
         self.backing = resolved;
         self.backing.kind()
     }

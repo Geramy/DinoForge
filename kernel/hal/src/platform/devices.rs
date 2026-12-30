@@ -111,6 +111,11 @@ pub trait BlockDevice {
     fn diag_bits(&self) -> u64 {
         0
     }
+    /// Formats a concise human-readable diagnostic summary into `out` (zero heap, zero `dyn`),
+    /// returning the number of UTF-8 bytes written.
+    fn format_diag(&self, _out: &mut [u8]) -> usize {
+        0
+    }
     /// Optional safe in-place mirror of the boot log onto a preallocated host-readable file
     /// (e.g., `EFI/DINOFORGE/BOOT.LOG` on a Switch 1 FAT32 microSD card). Never mutates
     /// partition tables, FAT tables, or directory entries.

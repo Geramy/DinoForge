@@ -599,4 +599,58 @@ fn timer_hook_drives_global_scheduler_and_syscalls_work_end_to_end() {
     // Clean up global pointers before stack locals drop
     test_reclaim_all_dma_staging(4096);
     clear_runtime_test_pointers();
+
+    // Verify virtual `/proc/bootdiag` and `/proc/bootlog` remain readable even when DinoFS is unmounted.
+    test_set_sandbox(SandboxContext::unrestricted_root(), "init");
+    kernel_hal::boot_log::reset_for_test();
+    kernel_hal::boot_log::append_diag(b"[bootdiag] dinofs ok=false pre_pop=false\n");
+    kernel_hal::boot_log::append_kernel(b"[kernel] unmounted diag test\n");
+    let diag_path = b"/proc/bootdiag";
+    let cap_ro = syscall_dispatch::<MockArch, MockPlatform>(
+        SyscallNr::FsOpen as u64,
+        diag_path.as_ptr() as u64,
+        diag_path.len() as u64,
+        runtime_abi::syscall::FS_OPEN_READ,
+        0,
+        0,
+        0,
+    );
+    assert!(cap_ro > 0, "open /proc/bootdiag must succeed when DinoFS unmounted");
+    let mut out = [0u8; 128];
+    let n = syscall_dispatch::<MockArch, MockPlatform>(
+        SyscallNr::FsRead as u64,
+        cap_ro as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+        0,
+    );
+    assert_eq!(
+        core::str::from_utf8(&out[..n as usize]).unwrap(),
+        "[bootdiag] dinofs ok=false pre_pop=false\n"
+    );
+    assert_eq!(
+        syscall_dispatch::<MockArch, MockPlatform>(
+            SyscallNr::FsClose as u64,
+            cap_ro as u64,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ),
+        0
+    );
+    // Writing to /proc/bootdiag must be rejected with EPERM.
+    let cap_wr = syscall_dispatch::<MockArch, MockPlatform>(
+        SyscallNr::FsOpen as u64,
+        diag_path.as_ptr() as u64,
+        diag_path.len() as u64,
+        runtime_abi::syscall::FS_OPEN_WRITE,
+        0,
+        0,
+        0,
+    );
+    assert_eq!(cap_wr, Errno::Perm as isize);
 }

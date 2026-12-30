@@ -5,9 +5,9 @@ use super::regs::*;
 use core::sync::atomic::{Ordering, fence};
 use kernel_hal::HalError;
 
-const INHIBIT_POLL_LIMIT: u32 = 200_000;
-const CMD_POLL_LIMIT: u32 = 200_000;
-const DATA_POLL_LIMIT: u32 = 500_000;
+const INHIBIT_POLL_LIMIT: u32 = 2_000_000;
+const CMD_POLL_LIMIT: u32 = 2_000_000;
+const DATA_POLL_LIMIT: u32 = 5_000_000;
 
 impl<B: SdhciBus> TegraSdmmcCore<B> {
     pub(super) fn wait_inhibit_clear(&mut self, mask: u32) -> Result<(), HalError> {
@@ -16,8 +16,21 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
                 return Ok(());
             }
         }
+        let st = self.bus.read32(SDHCI_INT_STATUS);
+        let op = self.last_cmd_opcode;
+        self.record_hw_err(1, op, st, 0);
         self.recover_cmd_dat_lines();
         Err(HalError::Unsupported)
+    }
+
+    fn record_hw_err(&mut self, stage: u8, op: u8, int_st: u32, lba: u32) {
+        self.diag.last_err_stage = stage;
+        self.diag.last_err_op = op;
+        self.diag.last_err_int_st = int_st;
+        self.diag.last_err_present = self.bus.read32(SDHCI_PRESENT_STATE);
+        if lba != 0 || self.diag.last_err_lba == 0 {
+            self.diag.last_err_lba = lba;
+        }
     }
 
     fn recover_cmd_dat_lines(&mut self) {
@@ -34,10 +47,19 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         }
     }
 
-    fn wait_int_bits(&mut self, bits: u32, limit: u32) -> Result<u32, HalError> {
+    fn wait_int_bits(
+        &mut self,
+        bits: u32,
+        limit: u32,
+        err_stage: u8,
+        to_stage: u8,
+        op: u8,
+        lba: u32,
+    ) -> Result<u32, HalError> {
         for _ in 0..limit {
             let st = self.bus.read32(SDHCI_INT_STATUS);
             if (st & SDHCI_INT_ERR_MASK) != 0 {
+                self.record_hw_err(err_stage, op, st, lba);
                 self.recover_cmd_dat_lines();
                 return Err(HalError::Unsupported);
             }
@@ -45,6 +67,8 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
                 return Ok(st);
             }
         }
+        let st = self.bus.read32(SDHCI_INT_STATUS);
+        self.record_hw_err(to_stage, op, st, lba);
         self.recover_cmd_dat_lines();
         Err(HalError::Unsupported)
     }
@@ -72,7 +96,7 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         self.bus.write16(SDHCI_COMMAND, cmd_reg);
         fence(Ordering::SeqCst);
 
-        let st = self.wait_int_bits(SDHCI_INT_CMD_COMPLETE, CMD_POLL_LIMIT)?;
+        let st = self.wait_int_bits(SDHCI_INT_CMD_COMPLETE, CMD_POLL_LIMIT, 2, 3, opcode, arg)?;
         let ack = st & (SDHCI_INT_CMD_COMPLETE | SDHCI_INT_XFER_COMPLETE);
         if ack != 0 {
             self.bus.write32(SDHCI_INT_STATUS, ack);
@@ -145,6 +169,19 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         count: u16,
         buf: &mut [u8],
     ) -> Result<(), HalError> {
+        let res = self.read_raw_blocks_live_inner(phys_lba, count, buf);
+        if res.is_err() {
+            self.diag.read_errs = self.diag.read_errs.saturating_add(1);
+        }
+        res
+    }
+
+    fn read_raw_blocks_live_inner(
+        &mut self,
+        phys_lba: u64,
+        count: u16,
+        buf: &mut [u8],
+    ) -> Result<(), HalError> {
         let addr_arg = self.sector_arg(phys_lba)?;
         let use_sdma = self.dma_phys != 0 && self.dma_virt != 0 && count == 1;
         let (opcode, trns) = if count == 1 {
@@ -180,21 +217,22 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         }
         self.bus.write16(SDHCI_BLK_SIZE, SDMMC_SECTOR_SIZE as u16);
         self.bus.write16(SDHCI_BLK_COUNT, count);
-        self.bus.write32(SDHCI_ARGUMENT, addr_arg);
         self.bus.write16(SDHCI_TRANSFER_MODE, trns);
+        self.bus.write32(SDHCI_ARGUMENT, addr_arg);
         fence(Ordering::Release);
         self.bus.write16(SDHCI_COMMAND, cmd_reg);
         fence(Ordering::SeqCst);
 
-        self.wait_int_bits(SDHCI_INT_CMD_COMPLETE, CMD_POLL_LIMIT)?;
-        self.bus.write32(SDHCI_INT_STATUS, SDHCI_INT_CMD_COMPLETE);
+        self.wait_int_bits(SDHCI_INT_CMD_COMPLETE, CMD_POLL_LIMIT, 2, 3, opcode, addr_arg)?;
         let resp0 = self.bus.read32(SDHCI_RESPONSE0);
         self.record_cmd(opcode, cmd_reg, addr_arg, trns, count, resp0);
 
         if use_sdma {
-            self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT)?;
-            self.bus
-                .write32(SDHCI_INT_STATUS, SDHCI_INT_XFER_COMPLETE | SDHCI_INT_DMA_INT);
+            self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT, 4, 5, opcode, addr_arg)?;
+            self.bus.write32(
+                SDHCI_INT_STATUS,
+                SDHCI_INT_CMD_COMPLETE | SDHCI_INT_XFER_COMPLETE | SDHCI_INT_DMA_INT,
+            );
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     self.dma_virt as *const u8,
@@ -205,8 +243,12 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             return Ok(());
         }
 
+        let mut xfer_done_seen = false;
         for blk in 0..(count as usize) {
-            self.wait_int_bits(SDHCI_INT_BRR, DATA_POLL_LIMIT)?;
+            let st = self.wait_int_bits(SDHCI_INT_BRR, DATA_POLL_LIMIT, 4, 5, opcode, addr_arg)?;
+            if blk + 1 == count as usize && (st & SDHCI_INT_XFER_COMPLETE) != 0 {
+                xfer_done_seen = true;
+            }
             // CRITICAL SDHCI ordering: clear INT_BRR BEFORE draining the 128 FIFO words.
             self.bus.write32(SDHCI_INT_STATUS, SDHCI_INT_BRR);
             let base = blk * (SDMMC_SECTOR_SIZE as usize);
@@ -216,17 +258,31 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             }
         }
 
-        self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT)?;
+        if !xfer_done_seen {
+            self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT, 4, 5, opcode, addr_arg)?;
+        }
         self.bus.write32(
             SDHCI_INT_STATUS,
             SDHCI_INT_CMD_COMPLETE | SDHCI_INT_BRR | SDHCI_INT_BWR | SDHCI_INT_XFER_COMPLETE,
         );
-        // Wait for card DAT0 busy release after flash programming so back-to-back writes never race.
         let _ = self.wait_inhibit_clear(SDHCI_PRESENT_DAT_INHIBIT);
         Ok(())
     }
 
     pub(super) fn write_raw_blocks_live(
+        &mut self,
+        phys_lba: u64,
+        count: u16,
+        buf: &[u8],
+    ) -> Result<(), HalError> {
+        let res = self.write_raw_blocks_live_inner(phys_lba, count, buf);
+        if res.is_err() {
+            self.diag.write_errs = self.diag.write_errs.saturating_add(1);
+        }
+        res
+    }
+
+    fn write_raw_blocks_live_inner(
         &mut self,
         phys_lba: u64,
         count: u16,
@@ -267,26 +323,28 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         }
         self.bus.write16(SDHCI_BLK_SIZE, SDMMC_SECTOR_SIZE as u16);
         self.bus.write16(SDHCI_BLK_COUNT, count);
-        self.bus.write32(SDHCI_ARGUMENT, addr_arg);
         self.bus.write16(SDHCI_TRANSFER_MODE, trns);
+        self.bus.write32(SDHCI_ARGUMENT, addr_arg);
         fence(Ordering::Release);
         self.bus.write16(SDHCI_COMMAND, cmd_reg);
         fence(Ordering::SeqCst);
 
-        self.wait_int_bits(SDHCI_INT_CMD_COMPLETE, CMD_POLL_LIMIT)?;
-        self.bus.write32(SDHCI_INT_STATUS, SDHCI_INT_CMD_COMPLETE);
+        self.wait_int_bits(SDHCI_INT_CMD_COMPLETE, CMD_POLL_LIMIT, 2, 3, opcode, addr_arg)?;
         let resp0 = self.bus.read32(SDHCI_RESPONSE0);
         self.record_cmd(opcode, cmd_reg, addr_arg, trns, count, resp0);
 
         if use_sdma {
-            self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT)?;
-            self.bus
-                .write32(SDHCI_INT_STATUS, SDHCI_INT_XFER_COMPLETE | SDHCI_INT_DMA_INT);
+            self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT, 4, 5, opcode, addr_arg)?;
+            self.bus.write32(
+                SDHCI_INT_STATUS,
+                SDHCI_INT_CMD_COMPLETE | SDHCI_INT_XFER_COMPLETE | SDHCI_INT_DMA_INT,
+            );
+            let _ = self.wait_inhibit_clear(SDHCI_PRESENT_DAT_INHIBIT);
             return Ok(());
         }
 
         for blk in 0..(count as usize) {
-            self.wait_int_bits(SDHCI_INT_BWR, DATA_POLL_LIMIT)?;
+            self.wait_int_bits(SDHCI_INT_BWR, DATA_POLL_LIMIT, 4, 5, opcode, addr_arg)?;
             // CRITICAL SDHCI ordering: clear INT_BWR BEFORE writing the 128 FIFO words.
             self.bus.write32(SDHCI_INT_STATUS, SDHCI_INT_BWR);
             let base = blk * (SDMMC_SECTOR_SIZE as usize);
@@ -301,12 +359,11 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             }
         }
 
-        self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT)?;
+        self.wait_int_bits(SDHCI_INT_XFER_COMPLETE, DATA_POLL_LIMIT, 4, 5, opcode, addr_arg)?;
         self.bus.write32(
             SDHCI_INT_STATUS,
             SDHCI_INT_CMD_COMPLETE | SDHCI_INT_BRR | SDHCI_INT_BWR | SDHCI_INT_XFER_COMPLETE,
         );
-        // Wait for card DAT0 busy release after flash programming so back-to-back writes never race.
         let _ = self.wait_inhibit_clear(SDHCI_PRESENT_DAT_INHIBIT);
         Ok(())
     }

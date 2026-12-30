@@ -33,6 +33,11 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         } else {
             (self.bus.read32(SDHCI_CLK_CTRL) & 0xFFFF) as u16
         };
+        self.diag.init_present = present;
+        self.diag.init_pwr = pwr;
+        self.diag.init_clk = clk;
+        self.diag.init_host_ctrl = self.read_host_ctrl();
+        self.diag.init_ctrl2 = self.bus.read16(SDHCI_HOST_CTRL2);
         self.init_diag = (present as u64 & 0xFF)
             | ((pwr as u64) << 8)
             | ((clk as u64) << 16)
