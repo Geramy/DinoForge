@@ -231,6 +231,7 @@ rails = [
   { name = "LDO0_DSI", reg = 0x23, mv = 1200, enable_val = 0xD0, delay_us = 100 },
   { name = "LDO2_SDMMC", reg = 0x27, mv = 3300, enable_val = 0xF2, delay_us = 500 },
   { name = "LDO4_RTC", reg = 0x2B, mv = 1000, enable_val = 0xD0, delay_us = 100 },
+  { name = "LDO6_TOUCH", reg = 0x2F, mv = 2900, enable_val = 0xEA, delay_us = 1000 },
 ]
 
 # Tegra210 PINMUX_AUX (`0x7000_3000`) boot pad configuration (verified against Hekate pinmux.h)
@@ -253,6 +254,31 @@ value = 0x0040
 name = "I2C5_SDA"
 offset = 0x0E0
 value = 0x0040
+
+[[boot.pins]]
+name = "I2C3_SCL"
+offset = 0x0CC
+value = 0x0040
+
+[[boot.pins]]
+name = "I2C3_SDA"
+offset = 0x0D0
+value = 0x0040
+
+[[boot.pins]]
+name = "CAM_I2C_SCL_DETACH"
+offset = 0x0D4
+value = 0x0001
+
+[[boot.pins]]
+name = "CAM_I2C_SDA_DETACH"
+offset = 0x0D8
+value = 0x0001
+
+[[boot.pins]]
+name = "TOUCH_RST_DAP4"
+offset = 0x150
+value = 0x0005
 
 [[boot.pins]]
 name = "UARTA_TX"

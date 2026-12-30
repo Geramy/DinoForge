@@ -1,4 +1,4 @@
-//! Userspace <-> Kernel Power Mode & Multi-Domain DVFS Syscall ABI structs.
+//! Userspace <-> Kernel Power Mode & Multi-Domain DVFS + CPU/RAM/GPU Telemetry Syscall ABI.
 
 /// Userspace-visible snapshot returned by `SyscallNr::PowerGetState`.
 ///
@@ -16,8 +16,17 @@ pub struct PowerStateAbi {
     pub dram_id: u8,
     pub sched_busy_pct: u8,
     pub thermal_cap_pct: u8,
-    pub _pad0: [u8; 7],
+    pub gpu_usage_pct: u8,
+    pub ram_usage_pct: u8,
+    pub _pad0: [u8; 5],
     pub domain_freq_khz: [u32; 8],
     pub domain_target_khz: [u32; 8],
+    pub domain_max_khz: [u32; 8],
+    pub ram_used_mib: u32,
+    pub ram_total_mib: u32,
+    pub cpu_bw_mb_s: u32,
+    pub ram_bw_mb_s: u32,
+    pub ram_bw_max_mb_s: u32,
+    pub gpu_bw_mb_s: u32,
     pub transitions_total: u64,
 }

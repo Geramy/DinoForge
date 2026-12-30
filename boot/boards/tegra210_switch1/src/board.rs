@@ -363,8 +363,10 @@ impl PlatformBootBoard for Tegra210Board<'_> {
             }
         }
         if let Some((fb_s, fb_e)) = fb_span { push(out, &mut idx, fb_s, fb_e - fb_s, MemoryKind::Framebuffer, false, true, false); }
+        let timer_base = if self.cfg.car_base >= 0x1000 { self.cfg.car_base - 0x1000 } else { 0 };
         for base in [
-            self.cfg.car_base, self.cfg.pmc_base, self.cfg.mc_base, self.cfg.emc_base, self.cfg.sdmmc_base,
+            timer_base, self.cfg.car_base, self.cfg.pmc_base, self.cfg.mc_base,
+            self.cfg.emc_base, self.cfg.sdmmc_base, self.cfg.pinmux_base, self.cfg.gpio_base,
             self.cfg.dc_base, self.cfg.dsi_base, self.aux.gicd_base, self.aux.gicc_base, self.aux.uart_base,
         ] { if base != 0 { push(out, &mut idx, base & !0xFFF, 0x1_0000, MemoryKind::Mmio, false, false, true); } }
         for i in 1..idx {

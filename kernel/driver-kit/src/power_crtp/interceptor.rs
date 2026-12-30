@@ -27,6 +27,8 @@ struct DomainActivityAtomics {
     pending_bytes_ahead: AtomicU32,
     current_freq_khz: AtomicU32,
     target_freq_khz: AtomicU32,
+    max_freq_khz: AtomicU32,
+    ema_bw_mb_s: AtomicU32,
 }
 
 impl DomainActivityAtomics {
@@ -39,6 +41,8 @@ impl DomainActivityAtomics {
             pending_bytes_ahead: AtomicU32::new(0),
             current_freq_khz: AtomicU32::new(0),
             target_freq_khz: AtomicU32::new(0),
+            max_freq_khz: AtomicU32::new(0),
+            ema_bw_mb_s: AtomicU32::new(0),
         }
     }
 
@@ -63,6 +67,11 @@ impl DomainActivityAtomics {
         let q = self.queue_depth_peak.swap(0, Ordering::Relaxed);
         let p_ops = self.pending_ops_ahead.load(Ordering::Relaxed);
         let p_bytes = self.pending_bytes_ahead.load(Ordering::Relaxed);
+        // 10ms governor tick -> ~100 ticks/sec; compute smoothed MB/s throughput
+        let sample_mb_s = ((bytes as u64).saturating_mul(100) / (1024 * 1024)) as u32;
+        let prev = self.ema_bw_mb_s.load(Ordering::Relaxed);
+        let smoothed = (prev.saturating_mul(3).saturating_add(sample_mb_s)) / 4;
+        self.ema_bw_mb_s.store(smoothed, Ordering::Relaxed);
         (bytes, ops, q, p_ops, p_bytes)
     }
 }
@@ -244,9 +253,19 @@ impl GlobalDvfsBus {
         let d = &self.domains[domain.idx()];
         let prev = d.current_freq_khz.swap(actual_khz, Ordering::Relaxed);
         d.target_freq_khz.store(target_khz, Ordering::Relaxed);
+        let cur_max = d.max_freq_khz.load(Ordering::Relaxed);
+        if actual_khz > cur_max {
+            d.max_freq_khz.store(actual_khz, Ordering::Relaxed);
+        }
         if prev != actual_khz {
             self.transitions_total.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    pub fn record_domain_max_freq(&self, domain: ClockDomain, max_khz: u32) {
+        self.domains[domain.idx()]
+            .max_freq_khz
+            .store(max_khz, Ordering::Relaxed);
     }
 
     pub fn set_storage_clock_gated(&self, gated: bool) {
@@ -256,12 +275,38 @@ impl GlobalDvfsBus {
     pub fn snapshot_power_state(&self) -> PowerStateAbi {
         let mut domain_freq_khz = [0u32; 8];
         let mut domain_target_khz = [0u32; 8];
+        let mut domain_max_khz = [0u32; 8];
         let mut i = 0;
         while i < CLOCK_DOMAIN_COUNT {
             domain_freq_khz[i] = self.domains[i].current_freq_khz.load(Ordering::Relaxed);
             domain_target_khz[i] = self.domains[i].target_freq_khz.load(Ordering::Relaxed);
+            domain_max_khz[i] = self.domains[i]
+                .max_freq_khz
+                .load(Ordering::Relaxed)
+                .max(domain_freq_khz[i]);
             i += 1;
         }
+        let bw_for = |dom: ClockDomain| -> u32 {
+            let d = &self.domains[dom.idx()];
+            let ema = d.ema_bw_mb_s.load(Ordering::Relaxed);
+            let live = ((d.bytes_since_tick.load(Ordering::Relaxed) as u64).saturating_mul(100)
+                / (1024 * 1024)) as u32;
+            ema.max(live)
+        };
+        let cpu_bw_mb_s = bw_for(ClockDomain::Cpu)
+            .saturating_add(bw_for(ClockDomain::Storage))
+            .saturating_add(bw_for(ClockDomain::Bus));
+        let gpu_bw_mb_s = bw_for(ClockDomain::Gpu).saturating_add(bw_for(ClockDomain::Display));
+        let ram_bw_mb_s = bw_for(ClockDomain::DramEmc)
+            .max(cpu_bw_mb_s.saturating_add(gpu_bw_mb_s));
+        // Theoretical peak DRAM bandwidth in MB/s (64-bit DDR = freq_khz * 16 / 1000)
+        let ram_bw_max_mb_s = ((domain_freq_khz[ClockDomain::DramEmc.idx()] as u64 * 16) / 1000)
+            .max(1_000) as u32;
+        let gpu_usage_pct = if ram_bw_max_mb_s > 0 {
+            ((gpu_bw_mb_s as u64 * 100) / (ram_bw_max_mb_s as u64 / 4).max(256)).min(100) as u8
+        } else {
+            0
+        };
         PowerStateAbi {
             power_mode: self.power_mode.load(Ordering::Acquire),
             thermal_throttled: self.thermal_throttled.load(Ordering::Acquire) as u8,
@@ -272,9 +317,18 @@ impl GlobalDvfsBus {
             dram_id: self.dram_id.load(Ordering::Relaxed),
             sched_busy_pct: self.sched_busy_pct.load(Ordering::Relaxed),
             thermal_cap_pct: self.thermal_cap_pct.load(Ordering::Acquire),
-            _pad0: [0; 7],
+            gpu_usage_pct,
+            ram_usage_pct: 0,
+            _pad0: [0; 5],
             domain_freq_khz,
             domain_target_khz,
+            domain_max_khz,
+            ram_used_mib: 0,
+            ram_total_mib: 0,
+            cpu_bw_mb_s,
+            ram_bw_mb_s,
+            ram_bw_max_mb_s,
+            gpu_bw_mb_s,
             transitions_total: self.transitions_total.load(Ordering::Relaxed),
         }
     }

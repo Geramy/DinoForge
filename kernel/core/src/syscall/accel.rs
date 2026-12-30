@@ -6,11 +6,33 @@ use crate::state::{DMA_STAGING_SLOTS, SYSCALL_STATE, normalize_path, valid_user_
 use kernel_hal::{Arch, FrameAllocator, PhysAddr, PlatformDevices};
 use runtime_abi::syscall::{AccelDesc, CapId, CapRights, DmaReportAbi, Errno};
 
-pub(crate) fn handle_accel_query(a0: u64) -> isize {
+pub(crate) fn handle_accel_query<P: PlatformDevices>(a0: u64) -> isize {
     if !valid_user_range(a0, core::mem::size_of::<AccelDesc>() as u64, 128) {
         return Errno::Inval as isize;
     }
     let st = SYSCALL_STATE.lock();
+    if st.devices_ptr != 0 {
+        let devices = unsafe { &*(st.devices_ptr as *const P) };
+        if let Some((vendor, isa_str, compute_units, vram_bytes)) = devices.gpu_telemetry_info() {
+            let mut isa = [0u8; 32];
+            let mut pos = 0usize;
+            for part in [vendor.as_bytes(), b" ", isa_str.as_bytes()] {
+                let take = part.len().min(isa.len().saturating_sub(pos));
+                isa[pos..pos + take].copy_from_slice(&part[..take]);
+                pos += take;
+            }
+            let desc = AccelDesc {
+                compute_units: compute_units as u32,
+                max_queues: 8,
+                unified_memory: 1,
+                rebar_supported: 0,
+                vram_bytes,
+                isa_name: isa,
+            };
+            unsafe { core::ptr::write_unaligned(a0 as *mut AccelDesc, desc) };
+            return 0;
+        }
+    }
     let info = if let Some(ref gpu) = st.amd_gpu_hw {
         gpu.info()
     } else if let Some(ref accel) = st.accel {

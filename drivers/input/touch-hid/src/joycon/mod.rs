@@ -14,7 +14,11 @@
 //! Pure `#![no_std]`, zero `alloc`, zero `dyn`, zero `#[cfg(target_arch)]`.
 
 mod proto;
+pub mod tegra_rail;
+pub mod tegra_rail_hw;
 pub use proto::*;
+pub use tegra_rail::*;
+pub use tegra_rail_hw::TegraRailAuxMmio;
 
 use kernel_driver_kit::hid_crtp::{
     HidChipDescriptor, HidEngine, HidHw, HidKeyEvent, TouchContact,

@@ -183,6 +183,17 @@ pub(super) fn load_and_enter_init_phase<A: Arch, P: PlatformDevices>(
                         P::Info::NUM_CORES
                     );
                 }
+                devices.init_platform_input();
+                {
+                    let mut diag = [0u8; 96];
+                    let dlen = devices.format_input_diag(&mut diag);
+                    if dlen > 0
+                        && let Ok(s) = core::str::from_utf8(&diag[..dlen])
+                    {
+                        let mut con = PlatformConsole(devices);
+                        let _ = writeln!(con, "[input]    {}", s);
+                    }
+                }
                 let (bl_stats, bl_fs, bl_fat32, blk_diag) =
                     super::boot_log::flush_boot_log_mounted::<P>(devices);
                 {

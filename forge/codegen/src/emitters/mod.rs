@@ -2,6 +2,7 @@ pub mod accel;
 pub mod audio_power;
 pub mod boot;
 pub mod display_cam;
+pub mod input_gpu_methods;
 pub mod net_hid_sec;
 pub mod storage;
 
@@ -91,6 +92,10 @@ pub struct MachineEmitPlan {
     pub has_fb_console: bool,
     pub display_rotation_deg: u16,
     pub has_power_device: bool,
+    pub input_init_stmts: Vec<String>,
+    pub input_poll_stmts: Vec<String>,
+    pub has_stm_fts4_touch: bool,
+    pub gpu_telemetry_expr: Option<String>,
 }
 
 impl MachineEmitPlan {

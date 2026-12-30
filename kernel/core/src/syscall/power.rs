@@ -52,7 +52,7 @@ pub(crate) fn handle_power_get_state<A: Arch>(a0: u64) -> isize {
         return Errno::Fault as isize;
     }
     let sched_pid = current_caller_pid::<A>();
-    {
+    let alloc_ptr = {
         let st = SYSCALL_STATE.lock();
         let caller_pid = if sched_pid != 0 {
             sched_pid
@@ -62,8 +62,29 @@ pub(crate) fn handle_power_get_state<A: Arch>(a0: u64) -> isize {
         if st.is_revoked_for(caller_pid) {
             return Errno::Perm as isize;
         }
+        st.alloc_ptr
+    };
+    let mut state = snapshot_power_state();
+    if alloc_ptr != 0 {
+        let alloc = unsafe { &*(alloc_ptr as *const crate::mm::frame::BitmapFrameAllocator) };
+        let psz = alloc.page_size() as u64;
+        let usable = alloc.usable_frames() as u64;
+        let free = alloc.free_frames() as u64;
+        let used = usable.saturating_sub(free);
+        let total_mib = (usable.saturating_mul(psz) / (1024 * 1024)) as u32;
+        let used_mib = (used.saturating_mul(psz) / (1024 * 1024)) as u32;
+        state.ram_total_mib = total_mib;
+        state.ram_used_mib = used_mib;
+        state.ram_usage_pct = if usable > 0 {
+            ((used.saturating_mul(100)) / usable).min(100) as u8
+        } else {
+            0
+        };
     }
-    let state = snapshot_power_state();
+    if state.sched_busy_pct == 0 {
+        let active_tasks = crate::state::SCHEDULER.lock().active_task_count() as u32;
+        state.sched_busy_pct = (active_tasks.saturating_mul(12)).clamp(4, 100) as u8;
+    }
     unsafe {
         core::ptr::write_unaligned(a0 as *mut PowerStateAbi, state);
     }

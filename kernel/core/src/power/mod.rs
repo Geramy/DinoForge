@@ -47,6 +47,9 @@ static DVFS_TICK_FN: AtomicU64 = AtomicU64::new(0);
 
 fn register_and_seed(gov: &mut DvfsGovernor, domain: ClockDomain, opps: &[u32], init_khz: u32) {
     gov.register_domain_opps(domain, opps, init_khz);
+    if let Some(&max_khz) = opps.iter().max() {
+        DEFAULT_DVFS_BUS.record_domain_max_freq(domain, max_khz);
+    }
     let actual = gov.current_freq_khz(domain);
     if actual > 0 {
         DEFAULT_DVFS_BUS.record_applied_freq(domain, actual, actual);

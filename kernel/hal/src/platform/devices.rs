@@ -77,6 +77,20 @@ pub trait PlatformDevices {
     fn set_storage_clock_gated(&mut self, _gated: bool) {}
     /// Delivers the bootloader-trained `DramOppTable` (`DFEMC001`) to the platform power/EMC driver.
     fn load_dram_opp_table(&mut self, _table: &runtime_abi::DramOppTable) {}
+    /// Initializes platform-fixed input silicon (touchscreen, physical console buttons, Joy-Con rails).
+    fn init_platform_input(&mut self) {}
+    /// Non-blocking poll of platform-fixed input devices (touchscreen, buttons, Joy-Con rails).
+    fn poll_input_event(&mut self) -> Option<runtime_abi::syscall::InputEventAbi> {
+        None
+    }
+    /// Formats a concise diagnostic summary of platform input hardware (e.g. touch chip ID).
+    fn format_input_diag(&self, _out: &mut [u8]) -> usize {
+        0
+    }
+    /// Returns real platform GPU identity `(vendor, isa_name, compute_units, vram_bytes)` if known.
+    fn gpu_telemetry_info(&self) -> Option<(&'static str, &'static str, u16, u64)> {
+        None
+    }
 }
 
 /// Block device trait used by storage drivers (`virtio-blk`, `nvme`) and `DinoFS`.

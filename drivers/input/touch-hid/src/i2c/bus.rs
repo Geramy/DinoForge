@@ -8,6 +8,7 @@ pub enum I2cControllerKind {
     DesignWare,
     QualcommGeniQup,
     AppleI2c,
+    Tegra210,
 }
 
 // --- DesignWare APB I2C Register Map ---
@@ -133,6 +134,7 @@ impl MmioI2cBus {
             I2cControllerKind::DesignWare => Self::dw_write_read(r, addr_7bit, tx, rx),
             I2cControllerKind::QualcommGeniQup => Self::geni_write_read(r, addr_7bit, tx, rx),
             I2cControllerKind::AppleI2c => Self::apple_write_read(r, addr_7bit, tx, rx),
+            I2cControllerKind::Tegra210 => super::tegra::tegra_write_read(r, addr_7bit, tx, rx),
         }
     }
 
@@ -339,6 +341,18 @@ impl MmioI2cBus {
         if (r.read32(APPLE_I2C_SMSTA) & APPLE_SMSTA_MTN) != 0 {
             return Err(HalError::Unsupported);
         }
+        Ok(())
+    }
+
+    /// Initializes a Tegra210 I2C master controller (`400 kHz` Fast Mode + bus clear).
+    pub fn init_tegra210(&self) -> Result<(), HalError> {
+        let Some(r) = self.regs else {
+            return Err(HalError::Unsupported);
+        };
+        if self.kind != I2cControllerKind::Tegra210 {
+            return Err(HalError::Unsupported);
+        }
+        super::tegra::tegra_i2c_init(r);
         Ok(())
     }
 

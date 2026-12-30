@@ -129,7 +129,7 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
         x if x == SyscallNr::FsLink as u64 => fs::handle_fs_link::<P>(a0, a1, a2, a3),
 
         // --- Accelerator / Loom & File -> GPU DMA Syscalls ---
-        x if x == SyscallNr::AccelQuery as u64 => accel::handle_accel_query(a0),
+        x if x == SyscallNr::AccelQuery as u64 => accel::handle_accel_query::<P>(a0),
         x if x == SyscallNr::AccelCreateQueue as u64 => accel::handle_accel_create_queue(),
         x if x == SyscallNr::AccelMapVmo as u64 => accel::handle_accel_map_vmo(a0, a1),
         x if x == SyscallNr::AccelSubmit as u64 => accel::handle_accel_submit(a0, a1, a2),
@@ -178,7 +178,7 @@ pub extern "C" fn syscall_dispatch<A: Arch, P: PlatformDevices>(
         }
 
         // --- Input, Hardware Security, Entropy, Identity & Consent Permissions ---
-        x if x == SyscallNr::InputPoll as u64 => sec_perm::handle_input_poll(a0),
+        x if x == SyscallNr::InputPoll as u64 => sec_perm::handle_input_poll::<P>(a0),
         x if x == SyscallNr::SecStatus as u64 => sec_perm::handle_sec_status(a0),
         x if x == SyscallNr::SecUnlockUser as u64 => sec_perm::handle_sec_unlock_user(a0, a1, a2),
         x if x == SyscallNr::SecLockVault as u64 => sec_perm::handle_sec_lock_vault(a0),

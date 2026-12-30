@@ -351,6 +351,7 @@ fn write_platform_devices_impl(out: &mut String, plan: &MachineEmitPlan) -> Resu
         plan.has_power_device,
         plan.boot_block_mut_expr.is_some(),
     )?;
+    crate::emitters::input_gpu_methods::write_input_and_gpu_platform_methods(out, plan)?;
     writeln!(out, "\n    fn device_table(&self) -> &'static [runtime_abi::syscall::DeviceRecord] {{\n        DEVICE_TABLE\n    }}\n}}")?;
     Ok(())
 }

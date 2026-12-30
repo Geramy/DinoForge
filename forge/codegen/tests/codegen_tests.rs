@@ -450,7 +450,12 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
     assert!(lib_rs.contains(
         "drv_touch_hid::open_joycon_rail(Some(boot_info.hhdm_offset + 0x70006040), Some(boot_info.hhdm_offset + 0x70006200))"
     ));
-    assert!(lib_rs.contains("pub touch0: drv_touch_hid::TouchEngine<drv_touch_hid::I2cHidTouchHw>,"));
+    assert!(lib_rs.contains("pub touch0: drv_touch_hid::TouchEngine<drv_touch_hid::StmFts4TouchHw>,"));
+    assert!(lib_rs.contains("pub buttons0: drv_touch_hid::SwitchConsoleButtonsHw,"));
+    assert!(lib_rs.contains("pub joycon_hw0: drv_touch_hid::SwitchJoyConRailHw,"));
+    assert!(lib_rs.contains("fn poll_input_event(&mut self)"));
+    assert!(lib_rs.contains("fn gpu_telemetry_info(&self)"));
+    assert!(lib_rs.contains("Maxwell GM20B"));
     assert!(!lib_rs.contains("UniversalAudioDevice"));
     assert!(!lib_rs.contains("UniversalPowerDevice"));
     assert!(!lib_rs.contains("UniversalDisplayDevice"));

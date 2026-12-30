@@ -45,18 +45,24 @@ impl DriverEmitter for AccelEmitter {
                 "pub gpu0: drv_apple_m5_gpu::AppleM5GpuDevice<TargetDma>,",
                 "gpu0: drv_apple_m5_gpu::new_m5_max_engine(None),",
             );
+            plan.gpu_telemetry_expr =
+                Some("Some((\"Apple\", \"M5 AGX\", 40, 64u64 * 1024 * 1024 * 1024))".into());
         } else if has_adreno830 {
             plan.add_dep("drv-adreno810", repo_root.join("drivers/accel/adreno810"));
             plan.add_field(
                 "pub gpu0: drv_adreno810::Adreno830Device<TargetDma>,",
                 "gpu0: drv_adreno810::new_adreno830::<TargetDma>(0, 0, 0, 0, 12u64 * 1024 * 1024 * 1024),",
             );
+            plan.gpu_telemetry_expr =
+                Some("Some((\"Qualcomm\", \"Adreno 830\", 12, 12u64 * 1024 * 1024 * 1024))".into());
         } else if has_adreno810 {
             plan.add_dep("drv-adreno810", repo_root.join("drivers/accel/adreno810"));
             plan.add_field(
                 "pub gpu0: drv_adreno810::Adreno810Device<TargetDma>,",
                 "gpu0: drv_adreno810::new_adreno_810_engine::<TargetDma>(0, 0, 0, 0, 8u64 * 1024 * 1024 * 1024),",
             );
+            plan.gpu_telemetry_expr =
+                Some("Some((\"Qualcomm\", \"Adreno 810\", 6, 8u64 * 1024 * 1024 * 1024))".into());
         } else if has_tegra_gm20b {
             plan.add_dep(
                 "drv-tegra-gm20b",
@@ -66,6 +72,11 @@ impl DriverEmitter for AccelEmitter {
                 "pub gpu0: drv_tegra_gm20b::TegraGm20bDevice<TargetDma>,",
                 "gpu0: drv_tegra_gm20b::open_tegra_gm20b(None, 4 * 1024 * 1024 * 1024),",
             );
+            plan.gpu_telemetry_expr =
+                Some("Some((\"NVIDIA\", \"Maxwell GM20B\", 2, 4u64 * 1024 * 1024 * 1024))".into());
+        } else if has_amdgpu {
+            plan.gpu_telemetry_expr =
+                Some("Some((\"AMD\", \"RDNA 3.5 gfx1151\", 40, 32u64 * 1024 * 1024 * 1024))".into());
         }
 
         if has_amdgpu {

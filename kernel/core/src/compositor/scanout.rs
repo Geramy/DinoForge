@@ -179,6 +179,19 @@ pub(super) fn present_backbuf_rect_to_front(
     let ry1 = y0.saturating_add(h).min(info.height);
     let rw = rx1.saturating_sub(rx0);
     let rh = ry1.saturating_sub(ry0);
+    if rw > 0 && rh > 0 {
+        let blit_bytes = rw.saturating_mul(rh).saturating_mul(4);
+        kernel_driver_kit::power_crtp::record_driver_activity(
+            kernel_driver_kit::power_crtp::ClockDomain::Gpu,
+            blit_bytes,
+            1,
+        );
+        kernel_driver_kit::power_crtp::record_driver_activity(
+            kernel_driver_kit::power_crtp::ClockDomain::DramEmc,
+            blit_bytes.saturating_mul(2),
+            1,
+        );
+    }
 
     if st.gfx_rotation_deg == 0 || st.gfx_phys_w == 0 || st.gfx_phys_h == 0 {
         let mut front = HardwareSurface::new(

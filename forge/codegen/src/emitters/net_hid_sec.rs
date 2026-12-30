@@ -221,16 +221,54 @@ fn emit_hid_and_biometrics(
         } else {
             720
         };
-        let mmio_expr = match manifest.fixed_driver("touch-hid").and_then(|d| d.base) {
-            Some(base) => format!("Some(boot_info.hhdm_offset + 0x{base:x})"),
-            None => "None".to_string(),
-        };
-        plan.add_field(
-            "pub touch0: drv_touch_hid::TouchEngine<drv_touch_hid::I2cHidTouchHw>,",
-            format!("touch0: drv_touch_hid::new_i2c_hid_engine({mmio_expr}, {sw}, {sh}),"),
-        );
+        let touch_base = manifest.fixed_driver("touch-hid").and_then(|d| d.base);
+        let is_switch_fts4 =
+            manifest.machine.id == "nintendo-switch-1" || touch_base == Some(0x7000_C500);
+        if is_switch_fts4 {
+            let base = touch_base.unwrap_or(0x7000_C500);
+            plan.add_field(
+                "pub touch0: drv_touch_hid::TouchEngine<drv_touch_hid::StmFts4TouchHw>,",
+                format!(
+                    "touch0: drv_touch_hid::new_stm_fts4_engine(Some(boot_info.hhdm_offset + 0x{base:x}), drv_touch_hid::TegraTouchAuxMmio::switch1_from_hhdm(boot_info.hhdm_offset), {sw}, {sh}),"
+                ),
+            );
+            plan.add_field(
+                "pub buttons0: drv_touch_hid::SwitchConsoleButtonsHw,",
+                "buttons0: drv_touch_hid::SwitchConsoleButtonsHw::from_hhdm(boot_info.hhdm_offset),",
+            );
+            plan.has_stm_fts4_touch = true;
+            plan.input_init_stmts
+                .push("let _ = self.touch0.hw.init_hardware();".into());
+            plan.input_poll_stmts.push(
+                "if let Ok((Some(ev), _)) = self.touch0.poll() { return Some(ev); }".into(),
+            );
+            plan.input_poll_stmts
+                .push("if let Some(ev) = self.buttons0.poll_event() { return Some(ev); }".into());
+        } else {
+            let mmio_expr = match touch_base {
+                Some(base) => format!("Some(boot_info.hhdm_offset + 0x{base:x})"),
+                None => "None".to_string(),
+            };
+            plan.add_field(
+                "pub touch0: drv_touch_hid::TouchEngine<drv_touch_hid::I2cHidTouchHw>,",
+                format!("touch0: drv_touch_hid::new_i2c_hid_engine({mmio_expr}, {sw}, {sh}),"),
+            );
+            plan.input_poll_stmts.push(
+                "if let Ok((Some(ev), _)) = self.touch0.poll() { return Some(ev); }".into(),
+            );
+        }
     }
     if has_joycon_rail {
+        let sw = if manifest.boot.display.width > 0 {
+            manifest.boot.display.width
+        } else {
+            1280
+        };
+        let sh = if manifest.boot.display.height > 0 {
+            manifest.boot.display.height
+        } else {
+            720
+        };
         let joycon_init = match manifest.fixed_driver("joycon-rail").and_then(|d| d.base) {
             Some(left_base) => {
                 let right_base = if left_base == 0x7000_6040 {
@@ -245,6 +283,17 @@ fn emit_hid_and_biometrics(
             None => "joycon0: drv_touch_hid::open_joycon_rail(None, None),".to_string(),
         };
         plan.add_field("pub joycon0: drv_touch_hid::JoyConRailDevice,", joycon_init);
+        plan.add_field(
+            "pub joycon_hw0: drv_touch_hid::SwitchJoyConRailHw,",
+            format!(
+                "joycon_hw0: drv_touch_hid::SwitchJoyConRailHw::from_hhdm(boot_info.hhdm_offset, {sw}, {sh}),"
+            ),
+        );
+        plan.input_init_stmts
+            .push("self.joycon_hw0.init_hardware();".into());
+        plan.input_poll_stmts.push(
+            "if let Some(ev) = self.joycon_hw0.poll_input_event() { return Some(ev); }".into(),
+        );
     }
 
     let fp_descriptor: Option<&'static str> = if manifest.has_fixed_driver("qcom-3d-sonic-gen2") {

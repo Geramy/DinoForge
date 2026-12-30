@@ -16,12 +16,14 @@
 //!   `tracking_id`, aspect-ratio-correct `0/90/180/270` rotation, and Tap/Drag/Swipe/Pinch gestures.
 
 pub mod apple_spi;
+pub mod devices;
 pub mod gestures;
 pub mod i2c;
 pub mod joycon;
 pub mod wacom_spen;
 
 pub use apple_spi::*;
+pub use devices::*;
 pub use gestures::*;
 pub use i2c::*;
 pub use joycon::*;
