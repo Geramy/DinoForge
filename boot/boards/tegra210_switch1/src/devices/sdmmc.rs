@@ -41,6 +41,7 @@ const TEGRA_SDMMC1_PHYS: u64 = 0x700B_0000;
 const TEGRA_TMRUS_CNTR_1US: u64 = 0x6000_5010;
 const MAX77620_LDO2_1V8_ENABLE: u8 = 0xD4; // 1.8V enabled (800 mV + 20 * 50 mV | 0xC0)
 const PINMUX_SCHMT: u32 = 1 << 12;
+const SDHCI_INT_ST_MASK: u32 = 0x027F_00FB; // Standard CMD/DATA/ERR bits (no reserved vendor bits)
 
 /// Static register and platform-rail transport for SDHCI controllers (zero `dyn`).
 pub trait SdhciBus {
@@ -171,10 +172,11 @@ impl SdhciBus for MmioSdhciBus {
     fn delay_us(&mut self, us: u32) {
         if !self.aux.is_tegra_sdmmc1 || us == 0 { return; }
         let tmr = MmioRegion::new(TEGRA_TMRUS_CNTR_1US);
-        let (start, limit, mut spins) = (tmr.read32(0), us.saturating_mul(256).saturating_add(1024), 0u32);
+        let (start, limit, mut ticked, mut spins) = (tmr.read32(0), us.saturating_mul(2048).saturating_add(65_536), false, 0u32);
         while tmr.read32(0).wrapping_sub(start) < us {
+            if tmr.read32(0) != start { ticked = true; }
             spins = spins.wrapping_add(1);
-            if spins > limit { break; }
+            if (!ticked && spins >= 20_000) || spins >= limit { break; }
         }
     }
 }
@@ -257,12 +259,14 @@ impl<B: SdhciBus> TegraSdmmc<B> {
     pub(crate) fn send_cmd(
         &mut self, cmd_idx: u8, arg: u32, flags: u16, has_data: bool,
     ) -> Result<[u32; 4], &'static str> {
+        let is_r1b = (flags & 0x03) == 0x03;
         if self.bus.is_live() {
-            let inhibit = if has_data { SDHCI_CMD_INHIBIT | SDHCI_DATA_INHIBIT } else { SDHCI_CMD_INHIBIT };
+            let inhibit = if has_data || is_r1b { SDHCI_CMD_INHIBIT | SDHCI_DATA_INHIBIT } else { SDHCI_CMD_INHIBIT };
             for _ in 0..50_000 { if (self.rd32(SDHCI_PRESENT_STATE) & inhibit) == 0 { break; } }
         }
-        let stale = self.rd32(SDHCI_INT_STATUS) & SDHCI_INT_ERR_MASK;
+        let stale = self.rd32(SDHCI_INT_STATUS);
         if stale != 0 { self.wr32(SDHCI_INT_STATUS, stale); }
+        if !has_data { self.wr16(SDHCI_XFER_MODE, 0); }
         self.wr32(SDHCI_ARGUMENT, arg);
         self.wr16(SDHCI_CMD, (((cmd_idx as u16) & 0x3F) << 8) | (flags & 0xFF));
 
@@ -271,11 +275,13 @@ impl<B: SdhciBus> TegraSdmmc<B> {
             return Ok([r0, 0, 0, 0]);
         }
         self.wait_int(SDHCI_INT_CMD_COMPLETE, "SDMMC1 command error")?;
-        if !has_data { self.wr32(SDHCI_INT_STATUS, SDHCI_INT_CMD_COMPLETE); }
-        Ok([
-            self.rd32(SDHCI_RESPONSE_0), self.rd32(SDHCI_RESPONSE_1),
-            self.rd32(SDHCI_RESPONSE_2), self.rd32(SDHCI_RESPONSE_3),
-        ])
+        if is_r1b {
+            for _ in 0..50_000 {
+                if (self.rd32(SDHCI_INT_STATUS) & SDHCI_INT_XFER_COMPLETE) != 0 || (self.rd32(SDHCI_PRESENT_STATE) & SDHCI_DATA_INHIBIT) == 0 { break; }
+            }
+            self.wr32(SDHCI_INT_STATUS, SDHCI_INT_CMD_COMPLETE | SDHCI_INT_XFER_COMPLETE);
+        } else if !has_data { self.wr32(SDHCI_INT_STATUS, SDHCI_INT_CMD_COMPLETE); }
+        Ok([self.rd32(SDHCI_RESPONSE_0), self.rd32(SDHCI_RESPONSE_1), self.rd32(SDHCI_RESPONSE_2), self.rd32(SDHCI_RESPONSE_3)])
     }
 
     /// Initializes SDMMC1 with exact Tegra210 pad autocal and full speed negotiation
@@ -287,15 +293,17 @@ impl<B: SdhciBus> TegraSdmmc<B> {
         }
         calibrate_tegra_pads(self, false);
 
+        self.wr8(SDHCI_PWR_CTRL, SDHCI_PWR_ON_3V3 & !1);
         self.wr8(SDHCI_PWR_CTRL, SDHCI_PWR_ON_3V3);
         self.wr8(SDHCI_TIMEOUT_CTRL, 0x0E);
         self.bus.set_car_clk_source(CAR_CLK_SRC_SDMMC1_DS25);
         self.set_clock(0x20); // 24.728 MHz / 64 = 386 kHz SD ID clock
-        self.wr32(SDHCI_INT_STATUS_EN, 0xFFFF_FFFF);
+        self.wr32(SDHCI_INT_STATUS_EN, SDHCI_INT_ST_MASK);
         self.wr32(SDHCI_INT_SIG_EN, 0x0000_0000);
         self.bus.delay_us(2_000);
 
         let _ = self.send_cmd(0, 0, 0x00, false)?;
+        self.bus.delay_us(1_000);
         let r8 = self.send_cmd(8, 0x0000_01AA, 0x1A, false)?;
         if self.bus.is_live() && (r8[0] & 0xFFF) != 0x1AA {
             return Err("SDMMC1 CMD8 voltage/pattern mismatch");
@@ -321,15 +329,15 @@ impl<B: SdhciBus> TegraSdmmc<B> {
         self.rca = ((r3[0] >> 16) & 0xFFFF) as u16;
         let rca_arg = (self.rca as u32) << 16;
 
+        self.set_clock(0x00); // 24.728 MHz Default Speed before SELECT_CARD
         let _ = self.send_cmd(7, rca_arg, 0x1B, false)?;
+        let _ = self.send_cmd(16, 512, 0x1A, false)?;
+        let _ = self.send_cmd(55, rca_arg, 0x1A, false).and_then(|_| self.send_cmd(42, 0, 0x1A, false));
         if use_4bit {
             let _ = self.send_cmd(55, rca_arg, 0x1A, false)?;
             let _ = self.send_cmd(6, 0x02, 0x1A, false)?;
         }
-        let _ = self.send_cmd(16, 512, 0x1A, false)?;
-
         self.wr8(SDHCI_HOST_CTRL, if use_4bit { SDHCI_HOST_4BIT } else { 0 });
-        self.set_clock(0x00); // 24.728 MHz Default Speed (SDHCI div=1)
 
         self.tuning = if self.bus.is_live() {
             train_card_speed(self, storage_cfg.max_khz, use_4bit, is_1v8)

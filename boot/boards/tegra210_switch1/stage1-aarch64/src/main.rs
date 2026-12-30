@@ -36,6 +36,7 @@ use boot_stage_core::fdt::FdtView;
 use boot_stage_core::pki_verify::BootVerifyStatus;
 use core::arch::asm;
 use core::cell::UnsafeCell;
+use core::fmt::{self, Write as _};
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use kernel_driver_kit::mmio::MmioRegion;
@@ -135,6 +136,12 @@ fn uart_write_byte(base: u64, kind: u8, b: u8) {
     }
 }
 
+fn fb_log_only(msg: &str) {
+    if FB_CONSOLE_READY.load(Ordering::Acquire) {
+        unsafe { (*FB_CONSOLE.0.get()).write_str(msg) };
+    }
+}
+
 fn early_log(msg: &str) {
     let base = ACTIVE_UART_BASE.load(Ordering::Relaxed);
     let kind = ACTIVE_UART_KIND.load(Ordering::Relaxed);
@@ -142,9 +149,7 @@ fn early_log(msg: &str) {
         unsafe {
             append_raw_boot_log_ring(SWITCH1_BOOT_LOG_PHYS_BASE as *mut u8, msg.as_bytes(), true);
         }
-        if FB_CONSOLE_READY.load(Ordering::Acquire) {
-            unsafe { (*FB_CONSOLE.0.get()).write_str(msg) };
-        }
+        fb_log_only(msg);
     }
     for b in msg.bytes() {
         if b == b'\n' {
@@ -202,8 +207,9 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
         execute_kernel_jump: true,
     };
 
-    let mut board =
-        Tegra210Board::new(&SWITCH1_BOOT_CONFIG, aux).with_uart_kind(EarlyUartKind::Ns16550Mmio);
+    let mut board = Tegra210Board::new(&SWITCH1_BOOT_CONFIG, aux)
+        .with_uart_kind(EarlyUartKind::Ns16550Mmio)
+        .with_fb_log_hook(fb_log_only);
     let report = match board.attach_from_dram() {
         Ok(r) => r,
         Err(err) => {
@@ -377,13 +383,16 @@ fn halt_cpu() -> ! {
     }
 }
 
+struct EarlyLogWriter;
+impl fmt::Write for EarlyLogWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result { early_log(s); Ok(()) }
+}
+
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
-    early_log("[DINOBOOT-STAGE1] PANIC");
-    if let Some(msg) = info.message().as_str() {
-        early_log(": ");
-        early_log(msg);
-    }
+    let mut w = EarlyLogWriter;
+    let _ = write!(w, "[DINOBOOT-STAGE1] PANIC: {}", info.message());
+    if let Some(loc) = info.location() { let _ = write!(w, " ({}:{})", loc.file(), loc.line()); }
     early_log("\n");
     halt_cpu()
 }

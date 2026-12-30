@@ -27,21 +27,22 @@ const I2C_STATUS_BUSY: u32 = 1 << 8;
 const MSTR_CONFIG_LOAD: u32 = 1 << 0;
 const I2C_CONFIG_LOAD_VAL: u32 = (1 << 5) | (1 << 2) | MSTR_CONFIG_LOAD; // 0x25
 
-fn i2c_load_cfg_wait(base: u32) {
+fn i2c_load_cfg_wait(base: u32) -> Result<(), &'static str> {
     mmio_write32(base + I2C_CONFIG_LOAD, I2C_CONFIG_LOAD_VAL);
     for _ in 0..20u32 {
         if (mmio_read32(base + I2C_CONFIG_LOAD) & MSTR_CONFIG_LOAD) == 0 {
-            break;
+            return Ok(());
         }
         usleep(1);
     }
+    Err("I2C cfg timeout")
 }
 
 /// Initializes a Tegra210 I2C master controller (matching Hekate `i2c_init`, QEMU-safe).
-pub fn i2c_init(base: u32) {
+pub fn i2c_init(base: u32) -> Result<(), &'static str> {
     mmio_write32(base + I2C_CLK_DIVISOR, (5 << 16) | 1);
     mmio_write32(base + I2C_BUS_CLEAR_CONFIG, (9 << 16) | 3);
-    i2c_load_cfg_wait(base);
+    i2c_load_cfg_wait(base)?;
     for _ in 0..10u32 {
         if (mmio_read32(base + I2C_INT_STATUS) & (1 << 11)) != 0 {
             break;
@@ -51,6 +52,7 @@ pub fn i2c_init(base: u32) {
     let _ = mmio_read32(base + I2C_BUS_CLEAR_STATUS);
     let int_st = mmio_read32(base + I2C_INT_STATUS);
     mmio_write32(base + I2C_INT_STATUS, int_st);
+    Ok(())
 }
 
 fn i2c_wait_done(base: u32) -> Result<(), &'static str> {
@@ -79,7 +81,7 @@ fn i2c_send_normal(base: u32, addr: u8, data: &[u8]) -> Result<(), &'static str>
     mmio_write32(base + I2C_CMD_DATA1, word);
     let cnfg = (((data.len() - 1) as u32) << 1) | DEBOUNCE_CNT_4T | NEW_MASTER_FSM | CMD1_WRITE;
     mmio_write32(base + I2C_CNFG, cnfg);
-    i2c_load_cfg_wait(base);
+    i2c_load_cfg_wait(base)?;
     mmio_write32(base + I2C_CNFG, cnfg | NORMAL_MODE_GO);
     i2c_wait_done(base)
 }
@@ -91,7 +93,7 @@ fn i2c_recv_normal(base: u32, addr: u8, len: usize) -> Result<u32, &'static str>
     mmio_write32(base + I2C_CMD_ADDR0, (((addr as u32) & 0x7F) << 1) | 1);
     let cnfg = (((len - 1) as u32) << 1) | DEBOUNCE_CNT_4T | NEW_MASTER_FSM | CMD1_READ;
     mmio_write32(base + I2C_CNFG, cnfg);
-    i2c_load_cfg_wait(base);
+    i2c_load_cfg_wait(base)?;
     mmio_write32(base + I2C_CNFG, cnfg | NORMAL_MODE_GO);
     i2c_wait_done(base)?;
     Ok(mmio_read32(base + I2C_CMD_DATA1))

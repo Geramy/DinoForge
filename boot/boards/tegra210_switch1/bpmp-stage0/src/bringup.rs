@@ -218,7 +218,7 @@ pub fn bringup_pmic(soc_rev: SocRevision) -> Result<(), &'static str> {
     let (pmic, i2c_base, addr) = (&BOOT_CFG.pmic, BOOT_CFG.pmic_i2c_base as u32, BOOT_CFG.pmic_addr);
     let (pmc, car, is_t210) = (BOOT_CFG.pmc_base as u32, BOOT_CFG.car_base as u32, soc_rev != SocRevision::T210B01);
     if !pmic.enabled || i2c_base == 0 || addr == 0 { return Ok(()); }
-    i2c_init(i2c_base);
+    i2c_init(i2c_base)?;
 
     if is_t210 { i2c_write_reg(i2c_base, addr, 0x2B, 0xD0)?; }
     i2c_write_reg(i2c_base, addr, 0x00, 0x92)?; // CNFGGLBL1: disable low-battery shutdown

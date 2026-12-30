@@ -53,35 +53,48 @@ _start:
     cmp r0, r1
     beq .Lrelocated_entry
 
-    @ Overlap-safe self-relocation to 0x4001_0000
+    @ Stage overlap-safe PIC copier trampoline in upper IRAM (0x4003_FF00, above stack 0x4003_F000)
+    @ so relocating from an overlapping higher IRAM address (e.g. 0x4001_2000 -> 0x4001_0000)
+    @ never overwrites the currently executing copy loop.
     ldr r2, =_payload_size
     add r2, r2, #3
     bic r2, r2, #3
-    cmp r0, r1
-    blo .Lcopy_backward
+    adr r4, .Ltramp_start
+    adr r5, .Ltramp_end
+    ldr r6, =0x4003FF00
+    mov r7, r6
+.Lstage_tramp:
+    cmp r4, r5
+    bhs .Lrun_tramp
+    ldr r3, [r4], #4
+    str r3, [r7], #4
+    b .Lstage_tramp
+.Lrun_tramp:
+    ldr r4, =.Lrelocated_entry
+    bx r6
 
-    @ src > dst: copy forward
-    add r2, r1, r2
-.Lcopy_fwd_loop:
+    .balign 4
+.Ltramp_start:
+    @ r0 = runtime src, r1 = canonical dst (_payload_start), r2 = word-aligned len, r4 = resume pc
+    cmp r0, r1
+    blo .Ltramp_bwd
+    add r5, r1, r2
+.Ltramp_fwd:
     ldr r3, [r0], #4
     str r3, [r1], #4
-    cmp r1, r2
-    blo .Lcopy_fwd_loop
-    b .Ljump_relocated
-
-.Lcopy_backward:
-    @ src < dst: copy backward to preserve overlapping tail
+    cmp r1, r5
+    blo .Ltramp_fwd
+    bx r4
+.Ltramp_bwd:
     add r0, r0, r2
-    add r1, r1, r2
-    ldr r4, =_payload_start
-.Lcopy_bwd_loop:
+    add r5, r1, r2
+.Ltramp_bwd_loop:
     ldr r3, [r0, #-4]!
-    str r3, [r1, #-4]!
-    cmp r1, r4
-    bhi .Lcopy_bwd_loop
-
-.Ljump_relocated:
-    ldr pc, =.Lrelocated_entry
+    str r3, [r5, #-4]!
+    cmp r5, r1
+    bhi .Ltramp_bwd_loop
+    bx r4
+.Ltramp_end:
 
 .Lrelocated_entry:
     @ Zero .bss (_bss_start .. _bss_end)

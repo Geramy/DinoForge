@@ -110,6 +110,7 @@ pub struct Tegra210Board<'a> {
     dram_opp_table: Option<DramOppTable>,
     dram_opp_phys: Option<u64>,
     uart_kind_override: Option<EarlyUartKind>,
+    fb_log_hook: Option<fn(&str)>,
 }
 
 impl<'a> Tegra210Board<'a> {
@@ -121,11 +122,12 @@ impl<'a> Tegra210Board<'a> {
             framebuffer: None, sdmmc: TegraSdmmc1::from_config(cfg), slice_disk: None,
             dsi_init_seq: &[], dc_init_seq: &[], pool_offset: 0, log_bytes: 0,
             last_jump: None, bringup_report: None, dram_opp_table: None, dram_opp_phys: None,
-            uart_kind_override: None,
+            uart_kind_override: None, fb_log_hook: None,
         }
     }
 
     pub fn with_uart_kind(mut self, kind: EarlyUartKind) -> Self { self.uart_kind_override = Some(kind); self }
+    pub fn with_fb_log_hook(mut self, hook: fn(&str)) -> Self { self.fb_log_hook = Some(hook); self }
     pub fn detached_default() -> Self { Self::new(&BootStageConfig::DEFAULT, TegraAuxMmio::empty()) }
     pub fn with_storage_image(mut self, disk_image: &'a [u8]) -> Self { self.slice_disk = Some(disk_image); self }
     pub fn with_dsi_dc_sequences(mut self, dsi_seq: &'a [RegWrite32], dc_seq: &'a [RegWrite32]) -> Self {
@@ -261,6 +263,7 @@ impl PlatformBootBoard for Tegra210Board<'_> {
 
     fn log_str(&mut self, msg: &str) {
         self.log_bytes = self.log_bytes.saturating_add(msg.len());
+        if let Some(hook) = self.fb_log_hook { hook(msg); }
         if self.aux.live_uart && self.aux.uart_base != 0 {
             if self.dram_base == RESIDENT_EL3_MONITOR_BASE {
                 unsafe { append_raw_boot_log_ring(SWITCH1_BOOT_LOG_PHYS_BASE as *mut u8, msg.as_bytes(), true) };
