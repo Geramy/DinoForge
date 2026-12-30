@@ -91,8 +91,14 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         let host_ctrl = self.read_host_ctrl();
         let ctrl2 = self.bus.read16(SDHCI_HOST_CTRL2);
         let tap = self.read_vendor_tap();
+        let tun0 = self.bus.read32(TEGRA_SDMMC_VENDOR_TUNING_CTRL0);
         let vdd_180 = (ctrl2 & SDHCI_CTRL2_VDD_180) != 0;
-        let tuned_clk = (ctrl2 & SDHCI_CTRL2_TUNED_CLK) != 0;
+        // On physical Tegra210 silicon, Stage-1 tuning latches the active sampling tap in
+        // `VENDOR_CLOCK_CNTRL[23:16]` / `VENTUNCTL0.TAP_HW_UPDATED` while `HC2.TUNED_CLK`
+        // (bit 7) can read back 0 (`hc2 = 0x000b`). Recognize Tegra vendor tap state as tuned
+        // so the kernel never re-runs destructive CMD19 tuning on an already-working UHS-I link.
+        let tegra_vendor_tuned = (tun0 & TEGRA_SDMMC_TUNING_TAP_HW_UPDATED) != 0 || tap != 0;
+        let tuned_clk = (ctrl2 & SDHCI_CTRL2_TUNED_CLK) != 0 || tegra_vendor_tuned;
         let hispd = (host_ctrl & SDHCI_HOST_HIGH_SPEED) != 0;
 
         let mode = if vdd_180 {

@@ -1321,3 +1321,36 @@ fn tegra_sdmmc_gpt_partition_1_fat32_rootfs_and_format_diag() {
     assert!(diag_str.contains("pt0=0xee spc=8"), "diag={diag_str}");
     assert!(dev.write_boot_log_mirror(b"[test] gpt part1 mirror ok\n"));
 }
+
+#[test]
+fn tegra_sdmmc_inherits_tegra_vendor_tap_without_hc2_tuned_clk_bit() {
+    // Reproduces exact physical Nintendo Switch 1 v0.2.8 handoff state:
+    // pwr=0x0b (1.8V), clk=0x0007, hc=0x02 (4-bit), hc2=0x000b (VDD_180 | UHS_SDR104, bit 7 = 0),
+    // with Stage-1's Tegra vendor tap latched in VENDOR_CLOCK_CNTRL / VENTUNCTL0.
+    // The kernel MUST inherit the link verbatim with ZERO CMD19 re-tuning!
+    let mut rootfs_img = vec![0u8; 64 * 512];
+    rootfs_img[8 * 512..8 * 512 + 8].copy_from_slice(b"DINOFS01");
+    rootfs_img[8 * 512 + 8..8 * 512 + 12].copy_from_slice(&4u32.to_le_bytes());
+    rootfs_img[8 * 512 + 12..8 * 512 + 16].copy_from_slice(&4096u32.to_le_bytes());
+    let disk = build_mbr_fat32_disk_ex(8, 0, 0x0C, Some(&rootfs_img), Some(64 * 1024));
+
+    let mut bus = MockSdhciController::new(disk, true);
+    bus.pwr_ctrl = 0x0B;
+    bus.clk_ctrl = 0x0007;
+    bus.host_ctrl = SDHCI_HOST_4BIT;
+    bus.host_ctrl2 = SDHCI_CTRL2_VDD_180 | SDHCI_CTRL2_UHS_SDR104; // 0x000b (bit 7 == 0!)
+    bus.ven_clk_ctrl = 0x0224_0000; // trim=2, tap=0x24
+    bus.ven_tuning_ctrl0 = TEGRA_SDMMC_TUNING_TAP_HW_UPDATED;
+
+    let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+        open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+
+    assert_eq!(dev.hw.bus().cmd19_count, 0, "must NOT re-run CMD19 when Tegra vendor tap is set");
+    assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::UhsSdr104);
+    assert_eq!(dev.hw.tuned_tap(), 0x24);
+    assert!(dev.hw.tuning_state().tuning_passed);
+    assert_eq!(dev.hw.backing_kind(), RootfsBackingKind::Fat32Image);
+    assert_eq!(dev.hw.probe_trace().stage, 13);
+    assert_eq!(dev.hw.diag_state().read_errs, 0);
+    assert!(dev.write_boot_log_mirror(b"[test] switch1 hc2=0x000b mirror ok\n"));
+}

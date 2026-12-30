@@ -153,9 +153,19 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             return self.backing.kind();
         }
         let total = self.total_blocks;
-        let (resolved, trace) = resolve_rootfs_backing_traced(total, |phys_lba, out| {
+        let (mut resolved, mut trace) = resolve_rootfs_backing_traced(total, |phys_lba, out| {
             self.read_raw_blocks_live(phys_lba, 1, out)
         });
+        if resolved.kind() == RootfsBackingKind::DetachedRam && trace.stage == 1 && self.sdhc {
+            // If sector 0 hit a transient bus hiccup on the very first read after bootloader
+            // handoff, `recover_cmd_dat_lines()` cleared CMD/DAT; retry once in SDHC mode
+            // before falling back to byte-addressed SDSC.
+            let (retry_resolved, retry_trace) = resolve_rootfs_backing_traced(total, |phys_lba, out| {
+                self.read_raw_blocks_live(phys_lba, 1, out)
+            });
+            resolved = retry_resolved;
+            trace = retry_trace;
+        }
         if resolved.kind() == RootfsBackingKind::DetachedRam && self.sdhc {
             // Reused Stage-0/Stage-1 controller may hold a <= 2 GiB SDSC (byte-addressed) card;
             // retry partition/FAT32 resolution with byte addressing (`sdhc = false`).
