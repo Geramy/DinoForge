@@ -89,7 +89,8 @@ fn parses_reference_profiles() {
     assert_eq!(sw1.boot.gpio_base, Some(0x6000_D000));
     assert_eq!(sw1.boot.pmic.cpu_pmic_addr, Some(0x1B));
     assert_eq!(sw1.boot.pins.len(), 20);
-    assert_eq!(sw1.boot.gpios.len(), 6);
+    assert_eq!(sw1.boot.gpios.len(), 9);
+    assert!(sw1.boot.gpios.iter().any(|gpio| gpio.name == "BUTTON_VOL_UP" && !gpio.output));
     assert_eq!(sw1.boot.memory_training.mode, "tegra210_emc");
     assert_eq!(sw1.boot.ram_profiles.len(), 6);
     assert!(

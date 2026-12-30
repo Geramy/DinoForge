@@ -296,6 +296,9 @@ fn write_platform_devices_impl(out: &mut String, plan: &MachineEmitPlan) -> Resu
     if plan.has_console_read {
         writeln!(out, "\n    fn read_console_byte(&mut self) -> Option<u8> {{\n        self.serial0.hw.try_read_byte()\n    }}")?;
     }
+    if let Some(ref poll) = plan.platform_input_poll {
+        writeln!(out, "\n    fn poll_input(&mut self, now_ns: u64) -> Option<runtime_abi::syscall::InputEventAbi> {{\n        {poll}\n    }}")?;
+    }
     if let Some(ref expr) = plan.boot_block_mut_expr {
         writeln!(out, "\n    fn boot_block_mut(&mut self) -> Option<&mut Self::BootBlock> {{\n        {expr}\n    }}")?;
     }

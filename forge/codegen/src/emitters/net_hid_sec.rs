@@ -231,6 +231,13 @@ fn emit_hid_and_biometrics(
         );
     }
     if has_joycon_rail {
+        if let Some(gpio_base) = manifest.boot.gpio_base {
+            plan.add_field(
+                "pub buttons0: drv_touch_hid::SwitchButtons,",
+                format!("buttons0: drv_touch_hid::SwitchButtons::new(Some(boot_info.hhdm_offset + 0x{gpio_base:x})),"),
+            );
+            plan.platform_input_poll = Some("self.buttons0.poll(now_ns)".to_string());
+        }
         let joycon_init = match manifest.fixed_driver("joycon-rail").and_then(|d| d.base) {
             Some(left_base) => {
                 let right_base = if left_base == 0x7000_6040 {

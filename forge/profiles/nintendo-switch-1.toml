@@ -336,6 +336,30 @@ value = 0x0004
 
 # Tegra210 GPIO (`0x6000_D000`) boot pin configuration (bank = port/4 * 0x100, port = (port%4) * 4)
 [[boot.gpios]]
+name = "BUTTON_POWER"
+bank_offset = 0x500
+port_offset = 0x0C
+bit = 5
+output = false
+high = false
+
+[[boot.gpios]]
+name = "BUTTON_VOL_UP"
+bank_offset = 0x500
+port_offset = 0x0C
+bit = 6
+output = false
+high = false
+
+[[boot.gpios]]
+name = "BUTTON_VOL_DOWN"
+bank_offset = 0x500
+port_offset = 0x0C
+bit = 7
+output = false
+high = false
+
+[[boot.gpios]]
 name = "SDMMC1_PWR"
 bank_offset = 0x100
 port_offset = 0x00

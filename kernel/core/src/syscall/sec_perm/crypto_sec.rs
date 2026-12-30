@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use drv_sec_tpm2::ChaChaShaCsprng;
 use drv_virtio_input::DecodedInputEvent;
 use kernel_driver_kit::sec_crtp::SecurityHw;
-use kernel_hal::Arch;
+use kernel_hal::{Arch, PlatformDevices};
 use runtime_abi::elf_sig::ElfVerifyPolicy;
 use runtime_abi::syscall::{
     Errno, InputEventAbi, SEC_ATTEST_FLAG_BOOT_ENFORCING, SEC_ATTEST_FLAG_BOOT_SIG_PRESENT,
@@ -54,7 +54,7 @@ pub(crate) fn handle_get_random<A: Arch>(a0: u64, a1: u64, _a2: u64) -> isize {
     len as isize
 }
 
-pub(crate) fn handle_input_poll(a0: u64) -> isize {
+pub(crate) fn handle_input_poll<A: Arch, P: PlatformDevices>(a0: u64) -> isize {
     if !valid_user_range(a0, core::mem::size_of::<InputEventAbi>() as u64, 32) {
         return Errno::Inval as isize;
     }
@@ -104,6 +104,15 @@ pub(crate) fn handle_input_poll(a0: u64) -> isize {
     if let Ok((Some(touch_ev), _)) = st.touch_engine.poll() {
         unsafe { core::ptr::write_unaligned(a0 as *mut InputEventAbi, touch_ev) };
         return 1;
+    }
+    let devices_ptr = st.devices_ptr;
+    drop(st);
+    if devices_ptr != 0 {
+        let devices = unsafe { &mut *(devices_ptr as *mut P) };
+        if let Some(event) = devices.poll_input(A::now_ns()) {
+            unsafe { core::ptr::write_unaligned(a0 as *mut InputEventAbi, event) };
+            return 1;
+        }
     }
     0
 }

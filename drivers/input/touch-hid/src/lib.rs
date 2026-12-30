@@ -19,10 +19,12 @@ pub mod apple_spi;
 pub mod gestures;
 pub mod i2c;
 pub mod joycon;
+pub mod switch_buttons;
 pub mod wacom_spen;
 
 pub use apple_spi::*;
 pub use gestures::*;
 pub use i2c::*;
 pub use joycon::*;
+pub use switch_buttons::*;
 pub use wacom_spen::*;

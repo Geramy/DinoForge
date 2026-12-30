@@ -40,6 +40,10 @@ pub trait PlatformDevices {
     fn read_console_byte(&mut self) -> Option<u8> {
         None
     }
+    /// Returns one platform input event, if a physical device has a new event.
+    fn poll_input(&mut self, _now_ns: u64) -> Option<runtime_abi::syscall::InputEventAbi> {
+        None
+    }
     fn boot_block_mut(&mut self) -> Option<&mut Self::BootBlock> {
         None
     }

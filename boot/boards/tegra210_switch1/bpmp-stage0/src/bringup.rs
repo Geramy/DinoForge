@@ -111,11 +111,16 @@ fn gpio_apply(gpio_base: u32, bank_off: u32, port_off: u32, bit: u8, output: boo
     if gpio_base == 0 || bit >= 8 { return; }
     let mask = 1u32 << bit;
     let (cnf, oe, out) = (gpio_base + bank_off + port_off, gpio_base + bank_off + 0x10 + port_off, gpio_base + bank_off + 0x20 + port_off);
+    if !output {
+        mmio_write32(oe, mmio_read32(oe) & !mask);
+        mmio_write32(cnf, mmio_read32(cnf) | mask);
+        return;
+    }
     mmio_write32(cnf, mmio_read32(cnf) | mask);
     let cur_out = mmio_read32(out);
     mmio_write32(out, if high { cur_out | mask } else { cur_out & !mask });
     let cur_oe = mmio_read32(oe);
-    mmio_write32(oe, if output { cur_oe | mask } else { cur_oe & !mask });
+    mmio_write32(oe, cur_oe | mask);
 }
 
 pub fn uart_init_and_banner() {
