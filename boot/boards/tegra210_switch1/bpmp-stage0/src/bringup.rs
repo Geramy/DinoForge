@@ -266,7 +266,7 @@ pub fn bringup_sdmmc1_pins_power_and_clocks(soc_rev: SocRevision) -> Result<(), 
             mmio_write32(pbase + off, if is_b01 { 0x3048 } else { 0x2048 });
         }
         mmio_write32(pbase + 0x280, 0x004A); // GPIO_Z1 card detect (active-low)
-        mmio_write32(0x7000_0814, 0); // APB_MISC_GP_VGPIO_GPIO_MUX_SEL
+        mmio_write32(0x7000_0B74, 0); // APB_MISC_GP_VGPIO_GPIO_MUX_SEL (0x7000_0000 + 0xB74)
         if BOOT_CFG.gpio_base != 0 {
             let gbase = BOOT_CFG.gpio_base as u32;
             mmio_write32(gbase + 0x300, mmio_read32(gbase + 0x300) & !0x3F); // PM0..5 -> SFIO
