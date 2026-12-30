@@ -186,6 +186,10 @@ pub struct PcieSection {
 pub struct StorageSection {
     #[serde(default = "default_root_fs")]
     pub root_fs: String,
+    #[serde(default)]
+    pub mount_read_only: bool,
+    #[serde(default = "default_true")]
+    pub format_on_mount_failure: bool,
     #[serde(default = "default_true")]
     pub nvme_per_core_queues: bool,
 }
@@ -198,6 +202,8 @@ impl Default for StorageSection {
     fn default() -> Self {
         Self {
             root_fs: default_root_fs(),
+            mount_read_only: false,
+            format_on_mount_failure: true,
             nvme_per_core_queues: true,
         }
     }

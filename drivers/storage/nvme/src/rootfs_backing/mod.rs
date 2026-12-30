@@ -2,7 +2,7 @@
 //!
 //! Resolves the logical DinoFS backing volume on physical microSD / eMMC media without ever
 //! risking corruption of an MBR/GPT/FAT32 SD card:
-//! 1. Raw DinoFS volume at physical LBA 0 (superblock at LBA 8/9) -> `RootfsBackingKind::Raw`.
+//! 1. Existing raw DinoFS volume at physical LBA 0 (superblock at LBA 8/9) -> `RootfsBackingKind::Raw`.
 //! 2. Dedicated MBR or GPT partition containing a DinoFS superblock -> `RootfsBackingKind::Partition`.
 //! 3. FAT32-hosted `/EFI/DINOFORGE/ROOTFS.IMG` on MBR/GPT Partition 1 (or raw FAT32 VBR) ->
 //!    coalesced contiguous cluster-chain extent table (`RootfsBackingKind::Fat32Image`).
@@ -167,7 +167,7 @@ where
     }
 
     if sec0[510] != 0x55 || sec0[511] != 0xAA {
-        return RootfsBacking::raw(total_device_sectors);
+        return RootfsBacking::detached_ram(total_device_sectors.max(2048));
     }
 
     let mut fat_candidates = [None::<u64>; 6];

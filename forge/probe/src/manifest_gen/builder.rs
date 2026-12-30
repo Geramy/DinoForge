@@ -211,6 +211,8 @@ pub fn build_manifest_from_summary(
         },
         storage: StorageSection {
             root_fs: "dino-fs".into(),
+            mount_read_only: false,
+            format_on_mount_failure: true,
             nvme_per_core_queues: true,
         },
         network: NetworkSection {

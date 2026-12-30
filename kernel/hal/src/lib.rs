@@ -22,5 +22,5 @@ pub use mmio::{
 pub use platform::{
     Arch, BlockDevice, ConsoleWriter, CpuTimer, Iommu, IrqController, IrqToken, MmioBus8,
     MonotonicClock, MsiConfig, NullBlockDevice, PlatformConsole, PlatformDevices, PlatformInfo,
-    RegBus8, SyscallHandler, TaskContext, TimerInfo,
+    ReadOnlyBlockDevice, RegBus8, SyscallHandler, TaskContext, TimerInfo,
 };

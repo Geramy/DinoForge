@@ -134,6 +134,8 @@ fn write_platform_info(out: &mut String, manifest: &MachineManifest) -> Result<(
          \x20   const REBAR_SPARSE_APERTURE: bool = {};\n\
          \x20   const VIRTUAL_MMIO_BRIDGE: bool = {};\n\
          \x20   const ROOT_FS: &'static str = {:?};\n\
+         \x20   const ROOT_FS_READ_ONLY: bool = {};\n\
+         \x20   const FORMAT_ROOT_FS_ON_MOUNT_FAILURE: bool = {};\n\
          \x20   const VPP_ENABLED: bool = {};\n\
          \x20   const PROTOCOL_STUDIO_ENABLED: bool = {};\n\
          \x20   const LOOM_ENABLED: bool = {};\n\
@@ -152,6 +154,8 @@ fn write_platform_info(out: &mut String, manifest: &MachineManifest) -> Result<(
         manifest.pcie.rebar_sparse_aperture,
         manifest.pcie.virtual_mmio_bridge,
         manifest.storage.root_fs,
+        manifest.storage.mount_read_only,
+        manifest.storage.format_on_mount_failure,
         manifest.network.vpp_enabled,
         manifest.network.protocol_studio_enabled,
         manifest.loom.enabled,

@@ -101,14 +101,14 @@ impl DriverEmitter for StorageEmitter {
                 .and_then(|d| d.base)
                 .unwrap_or(0x700B_0000);
             plan.add_field(
-                "pub storage0: drv_nvme::TegraSdmmcDevice<TargetDma>,",
+                "pub storage0: kernel_hal::ReadOnlyBlockDevice<drv_nvme::TegraSdmmcDevice<TargetDma>>,",
                 format!(
-                    "storage0: drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, Some(boot_info.hhdm_offset + 0x{sdmmc_base:x}), 62_914_560),"
+                    "storage0: kernel_hal::ReadOnlyBlockDevice::new(drv_nvme::open_tegra_sdmmc(drv_nvme::TegraSdmmcSlot::MicroSd1, Some(boot_info.hhdm_offset + 0x{sdmmc_base:x}), 62_914_560)),"
                 ),
             );
             if !has_virtio_blk {
                 plan.set_boot_block(
-                    "drv_nvme::TegraSdmmcDevice<TargetDma>",
+                    "kernel_hal::ReadOnlyBlockDevice<drv_nvme::TegraSdmmcDevice<TargetDma>>",
                     "Some(&mut self.storage0)",
                 );
             }
