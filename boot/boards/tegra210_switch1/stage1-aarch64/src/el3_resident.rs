@@ -16,6 +16,12 @@ const FLOW_BASE: u64 = 0x6000_7000;
 const SB_BASE: u64 = 0x6000_C200;
 const APB_MISC_BASE: u64 = 0x7000_0000;
 const FUSE_BASE: u64 = 0x7000_F800;
+const GICD_BASE: u64 = 0x5004_1000;
+const GICD_TYPER: u64 = 0x004;
+const GICD_IGROUPR0: u64 = 0x080;
+const GICC_BASE: u64 = 0x5004_2000;
+const GICC_CTLR: u64 = 0x000;
+const GICC_PMR: u64 = 0x004;
 const CORES: usize = 4;
 const OFF: u8 = 1;
 const ON: u8 = 0;
@@ -55,6 +61,27 @@ static AP_SLOTS: [ApSlot; CORES] = [
 
 // Serialize the shared SB reset-vector update and CAR/PMC release sequence.
 static CPU_ON_LOCK: AtomicU8 = AtomicU8::new(0);
+
+/// Assign Group 1 while still at Secure EL3. With GIC security extensions,
+/// later Non-secure EL1 writes to IGROUPR are read-as-zero/write-ignored.
+/// SGI/PPI bits are banked, so each AP must program its own bank on reset.
+#[unsafe(no_mangle)]
+extern "C" fn el3_gic_group1_init(include_spis: u64) {
+    let gicd = MmioRegion::new(GICD_BASE);
+    gicd.write32(GICD_IGROUPR0, u32::MAX);
+    if include_spis != 0 {
+        let words = ((gicd.read32(GICD_TYPER) & 0x1f) + 1) as u64;
+        for word in 1..words {
+            gicd.write32(GICD_IGROUPR0 + word * 4, u32::MAX);
+        }
+    }
+    let gicc = MmioRegion::new(GICC_BASE);
+    // A Non-secure PMR write is ignored until Secure EL3 seeds the mask's
+    // upper half; 0xf0 allows the later Group 1 PPI priority (0xd0).
+    gicc.write32(GICC_PMR, 0xf0);
+    gicc.write32(GICC_CTLR, 0x3);
+    unsafe { asm!("dsb sy; isb", options(nostack, preserves_flags)) };
+}
 
 unsafe extern "C" {
     static __el3_ap_entry: u8;
@@ -268,6 +295,8 @@ global_asm!(
     "    movk x9, #0x0124, lsl #16",
     "    msr cntfrq_el0, x9",
     ".L_ap_cntfrq_ok:",
+    "    mov x0, #0",                     // Secure AP: its banked SGI/PPI Group 1
+    "    bl el3_gic_group1_init",
     "    sub sp, sp, #16",
     "    mov x0, x19",
     "    mov x1, sp",

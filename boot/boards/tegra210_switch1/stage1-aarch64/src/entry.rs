@@ -42,6 +42,8 @@ global_asm!(
     "    msr spsel, #1",
     "    mov sp, x1",
     "    isb",
+    "    mov x0, #1",                     // Secure BSP: banked SGI/PPI and global SPI Group 1
+    "    bl el3_gic_group1_init",
     "    mrs x1, cntfrq_el0",
     "    cbnz x1, .L_cntfrq_ok",
     "    movz x1, #0xF800",                // 19,200,000 Hz = 0x0124_F800 (Tegra210 OSC)

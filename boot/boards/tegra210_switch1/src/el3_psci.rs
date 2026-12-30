@@ -1,4 +1,4 @@
-//! Minimal `#![no_std]` Tegra X1 EL3 -> EL1 transition, GICv2 init, and PSCI 1.0 SMC handler.
+//! Minimal `#![no_std]` Tegra X1 EL3 -> EL1 transition, GICv2 init, and PSCI CPU_ON bootstrap.
 //!
 //! Zero external `bl31.bin` required: initializes `GICD`/`GICC` Group-1 non-secure interrupts,
 //! configures `SCR_EL3`/`HCR_EL2`/`CPTR_EL3`/`CNTFRQ_EL0`, manages 4-core Cortex-A57 PSCI
@@ -152,7 +152,7 @@ impl Gicv2Init {
     }
 }
 
-/// Resident PSCI 1.0 controller managing Cortex-A57 cores `0..=3`.
+/// Resident PSCI bootstrap model managing Cortex-A57 cores `0..=3`.
 pub struct PsciController {
     cores: [PsciMailbox; TEGRA210_CORES],
     pmc: Option<MmioRegion>,
