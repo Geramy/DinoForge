@@ -1,20 +1,21 @@
 //! Volatile, one-writer/one-reader DRAM mailbox for the Stage-1 boot interval.
 //!
-//! The BPMP owns initialization and reads; CCPLEX Stage-1 only publishes status. Both CPUs
-//! access this memory before enabling caches. This protocol must not be used after a caller
-//! enables caching for the mailbox address without adding explicit cache maintenance.
+//! The BPMP owns initialization and reads; CCPLEX Stage-1 publishes progress, and the kernel
+//! publishes its first PID-1 EL0 syscall. Stage-1 uses uncached DRAM; the kernel must clean its
+//! cache line to the point of coherency after publishing through the mapped mailbox page.
 
 use crate::recovery_contract::{FRAME_WORDS, RecoveryFrame};
 use core::ptr::{read_volatile, write_volatile};
 #[cfg(not(target_arch = "arm"))]
 use core::sync::atomic::{Ordering, compiler_fence};
 
-pub const MAILBOX_PHYS: u32 = 0x8000_F000;
+pub const MAILBOX_PHYS: u32 = 0x8001_0000;
 pub const MAILBOX_BYTES: u32 = 0x40;
 pub const MAILBOX_RESERVED_BYTES: u32 = 0x1000;
 pub const STAGE1_LOAD_PHYS: u32 = 0x8008_0000;
 pub const STAGE1_POOL_PHYS: u32 = 0x8400_0000;
 const _: () = assert!(MAILBOX_PHYS + MAILBOX_RESERVED_BYTES <= STAGE1_LOAD_PHYS);
+const _: () = assert!(MAILBOX_PHYS >= 0x8001_0000); // Past the resident EL3 64 KiB aperture.
 
 const SESSION_WORD: usize = 0;
 const SESSION_INVERSE_WORD: usize = 1;
@@ -28,7 +29,7 @@ const COMMIT_WORD: usize = FRAME_WORD + FRAME_WORDS - 1;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MonitorStatus {
     Active = 1,
-    KernelHandoff = 2,
+    InitEl0Observed = 2,
     FaultOrDeadline = 3,
     PollBudget = 4,
 }

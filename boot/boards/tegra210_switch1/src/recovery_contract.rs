@@ -14,6 +14,7 @@ pub enum BootPhase {
     Stage1Online = 1,
     KernelHandoff = 2,
     Failure = 3,
+    InitEl0Syscall = 4,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,6 +116,7 @@ impl RecoveryFrame {
             (1, 0) => Some(BootPhase::Stage1Online),
             (2, 0) => Some(BootPhase::KernelHandoff),
             (3, 1..=6) => Some(BootPhase::Failure),
+            (4, 0) => Some(BootPhase::InitEl0Syscall),
             _ => None,
         }
     }
@@ -141,7 +143,7 @@ fn checksum(words: &[u32]) -> u32 {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecoveryAction {
     Continue,
-    KernelHandoff,
+    InitEl0Observed,
     TransferToVerifiedRecovery,
     SafeHalt,
 }
@@ -149,7 +151,8 @@ pub enum RecoveryAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MonitorPhase {
     WaitingForStage1,
-    WaitingForKernel,
+    WaitingForHandoff,
+    WaitingForInitEl0,
     Completed,
     RecoveryRequested,
     Halted,
@@ -203,7 +206,9 @@ impl RecoverySupervisor {
             MonitorPhase::RecoveryRequested | MonitorPhase::Halted => {
                 return RecoveryAction::SafeHalt;
             }
-            MonitorPhase::WaitingForStage1 | MonitorPhase::WaitingForKernel => {}
+            MonitorPhase::WaitingForStage1
+            | MonitorPhase::WaitingForHandoff
+            | MonitorPhase::WaitingForInitEl0 => {}
         }
         if let Some(frame) = frame
             && let Some(phase) = frame.validate(self.session, self.last_sequence)
@@ -212,22 +217,34 @@ impl RecoverySupervisor {
                 (MonitorPhase::WaitingForStage1, BootPhase::Stage1Online) => {
                     self.last_sequence = frame.sequence;
                     self.last_progress_us = now_us;
-                    self.phase = MonitorPhase::WaitingForKernel;
+                    self.phase = MonitorPhase::WaitingForHandoff;
                     return RecoveryAction::Continue;
                 }
-                // Stage-1 can publish both states between two BPMP polls. Its online frame
-                // is sequence 1, so a later committed handoff is sufficient progress.
+                // Stage-1 can publish online and handoff between BPMP polls.
                 (MonitorPhase::WaitingForStage1, BootPhase::KernelHandoff)
                     if frame.sequence >= 2 =>
                 {
                     self.last_sequence = frame.sequence;
-                    self.phase = MonitorPhase::Completed;
-                    return RecoveryAction::KernelHandoff;
+                    self.last_progress_us = now_us;
+                    self.phase = MonitorPhase::WaitingForInitEl0;
+                    return RecoveryAction::Continue;
                 }
-                (MonitorPhase::WaitingForKernel, BootPhase::KernelHandoff) => {
+                (MonitorPhase::WaitingForHandoff, BootPhase::KernelHandoff) => {
+                    self.last_sequence = frame.sequence;
+                    self.last_progress_us = now_us;
+                    self.phase = MonitorPhase::WaitingForInitEl0;
+                    return RecoveryAction::Continue;
+                }
+                // The kernel may publish its first PID-1 EL0 syscall before the next BPMP poll.
+                (
+                    MonitorPhase::WaitingForStage1
+                    | MonitorPhase::WaitingForHandoff
+                    | MonitorPhase::WaitingForInitEl0,
+                    BootPhase::InitEl0Syscall,
+                ) if frame.sequence >= 3 => {
                     self.last_sequence = frame.sequence;
                     self.phase = MonitorPhase::Completed;
-                    return RecoveryAction::KernelHandoff;
+                    return RecoveryAction::InitEl0Observed;
                 }
                 (_, BootPhase::Failure) => {
                     self.last_sequence = frame.sequence;
@@ -238,7 +255,9 @@ impl RecoverySupervisor {
         }
         let timeout = match self.phase {
             MonitorPhase::WaitingForStage1 => self.stage1_timeout_us,
-            MonitorPhase::WaitingForKernel => self.kernel_timeout_us,
+            MonitorPhase::WaitingForHandoff | MonitorPhase::WaitingForInitEl0 => {
+                self.kernel_timeout_us
+            }
             MonitorPhase::Completed | MonitorPhase::RecoveryRequested | MonitorPhase::Halted => {
                 return RecoveryAction::SafeHalt;
             }

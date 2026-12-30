@@ -65,6 +65,7 @@ where
     if boot_info.validate().is_err() {
         A::halt_loop();
     }
+    A::arm_boot_recovery(P::Info::MACHINE_ID, boot_info);
 
     let mut devices = P::init(boot_info);
     {

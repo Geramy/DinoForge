@@ -8,7 +8,7 @@ const TIMER_US: u32 = 0x6000_5010;
 const BPMP_CACHE_CONTROL: u32 = 0x5004_0000;
 const STAGE1_ONLINE_TIMEOUT_US: u32 = 30_000_000;
 const KERNEL_HANDOFF_TIMEOUT_US: u32 = 120_000_000;
-const MAX_POLL_ITERATIONS: u32 = 155_000;
+const MAX_POLL_ITERATIONS: u32 = 275_000;
 
 pub fn initialize() -> u32 {
     // This protocol requires uncached mailbox access. Disable monitoring if the launcher
@@ -49,8 +49,8 @@ pub fn monitor(session: u32) -> ! {
         let frame = unsafe { mailbox.snapshot() };
         match supervisor.observe(frame.as_ref(), mmio_read32(TIMER_US), false) {
             RecoveryAction::Continue => usleep(1_000),
-            RecoveryAction::KernelHandoff => {
-                unsafe { mailbox.record_monitor_status(MonitorStatus::KernelHandoff, 0) };
+            RecoveryAction::InitEl0Observed => {
+                unsafe { mailbox.record_monitor_status(MonitorStatus::InitEl0Observed, 0) };
                 halt_bpmp();
             }
             RecoveryAction::SafeHalt | RecoveryAction::TransferToVerifiedRecovery => {

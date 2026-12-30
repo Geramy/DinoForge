@@ -2,6 +2,7 @@ use super::irq_timer::{MsiConfig, TimerInfo};
 use crate::addr::{CpuId, HalError};
 use crate::crc::crc32c_sw;
 use crate::memory::{PageTable, VmRegions};
+use runtime_abi::BootInfo;
 
 /// Heterogeneous CPU core microarchitecture classification (`P-core` vs `E-core`).
 #[repr(u8)]
@@ -233,6 +234,10 @@ pub trait Arch {
     fn clear_lower_half(pt: &mut Self::PageTable);
     fn init_traps_and_timer(tick_hz: u32) -> TimerInfo;
     fn init_syscalls(handler: SyscallHandler);
+    /// Arms an optional platform boot monitor after BootInfo has been validated.
+    fn arm_boot_recovery(_machine_id: &str, _boot_info: &BootInfo) {}
+    /// Called only after the initial user process entered EL0 and issued a real syscall.
+    fn acknowledge_init_el0_syscall() {}
     /// # Safety
     /// `entry_va` and `user_sp` must be mapped user-accessible in the active page table.
     unsafe fn enter_userspace(entry_va: u64, user_sp: u64) -> isize;

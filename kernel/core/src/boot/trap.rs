@@ -1,6 +1,6 @@
 use crate::sched;
 use crate::state::{
-    SCHEDULER, UserFaultResolution, ap_scheduler_loop, handle_user_fault_ex,
+    SCHEDULER, SYSCALL_STATE, UserFaultResolution, ap_scheduler_loop, handle_user_fault_ex,
     is_in_sched_user_thread, on_hardware_irq, take_cpu_thread_launch_kind,
 };
 use crate::syscall::syscall_dispatch;
@@ -127,6 +127,9 @@ pub extern "C" fn kernel_trap_and_syscall_entry<A: Arch, P: PlatformDevices>(
     }
     if nr == KERNEL_AP_IDLE_SENTINEL {
         ap_scheduler_loop::<A>(a0 as usize);
+    }
+    if SYSCALL_STATE.lock().active_pid == 1 {
+        A::acknowledge_init_el0_syscall();
     }
     if !prefault_syscall_args::<A, P>(nr, a0, a1, a2, a3, a4, a5) {
         return runtime_abi::syscall::Errno::Fault as isize;

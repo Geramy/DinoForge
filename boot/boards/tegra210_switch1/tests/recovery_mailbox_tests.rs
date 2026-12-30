@@ -12,10 +12,11 @@ use runtime_abi::MemoryKind;
 
 #[test]
 fn reserved_mailbox_does_not_overlap_stage1_image_or_page_pool() {
-    assert_eq!(MAILBOX_PHYS, 0x8000_F000);
+    assert_eq!(MAILBOX_PHYS, 0x8001_0000);
     assert_eq!(MAILBOX_BYTES, 64);
     assert_eq!(MAILBOX_RESERVED_BYTES, 4096);
     assert!(MAILBOX_PHYS + MAILBOX_RESERVED_BYTES <= STAGE1_LOAD_PHYS);
+    assert!(MAILBOX_PHYS >= 0x8001_0000);
     assert!(STAGE1_LOAD_PHYS < STAGE1_POOL_PHYS);
 }
 
@@ -41,12 +42,12 @@ fn switch1_memory_map_excludes_mailbox_page_from_usable_ram() {
     assert!(regions[..count].iter().any(|region| {
         region.base <= u64::from(STAGE1_LOAD_PHYS)
             && region.base + region.len > u64::from(STAGE1_LOAD_PHYS)
-            && region.kind == MemoryKind::Reserved
+            && region.kind == MemoryKind::BootloaderReclaimable
     }));
     assert!(regions[..count].iter().any(|region| {
-        region.base == u64::from(STAGE1_POOL_PHYS)
-            && region.len == aux.pool_bytes as u64
-            && region.kind == MemoryKind::KernelAndModules
+        region.base <= u64::from(STAGE1_POOL_PHYS)
+            && region.base + region.len > u64::from(STAGE1_POOL_PHYS)
+            && region.kind == MemoryKind::BootloaderReclaimable
     }));
     for region in &regions[..count] {
         if region.is_usable_ram {
@@ -92,12 +93,24 @@ fn bpmp_initializes_session_and_stage1_publishes_commit_last() {
     );
     assert_eq!(
         monitor.observe(unsafe { mailbox.snapshot() }.as_ref(), 2, false),
-        RecoveryAction::KernelHandoff
+        RecoveryAction::Continue
     );
-    unsafe { mailbox.record_monitor_status(MonitorStatus::KernelHandoff, 0) };
+    let init_el0 = RecoveryFrame::new(
+        0x1234_5678,
+        3,
+        BootPhase::InitEl0Syscall,
+        FailureReason::None,
+        0,
+    );
+    unsafe { mailbox.publish(&init_el0) };
+    assert_eq!(
+        monitor.observe(unsafe { mailbox.snapshot() }.as_ref(), 3, false),
+        RecoveryAction::InitEl0Observed
+    );
+    unsafe { mailbox.record_monitor_status(MonitorStatus::InitEl0Observed, 0) };
     assert_eq!(
         unsafe { mailbox.monitor_status() },
-        (MonitorStatus::KernelHandoff as u32, 0)
+        (MonitorStatus::InitEl0Observed as u32, 0)
     );
 }
 

@@ -57,10 +57,15 @@ fn invalid_or_replayed_frames_never_advance_the_monitor() {
     let handoff = frame(2, BootPhase::KernelHandoff, FailureReason::None);
     assert_eq!(
         monitor.observe(Some(&handoff), 50, true),
-        RecoveryAction::KernelHandoff
+        RecoveryAction::Continue
+    );
+    let init_el0 = frame(3, BootPhase::InitEl0Syscall, FailureReason::None);
+    assert_eq!(
+        monitor.observe(Some(&init_el0), 60, true),
+        RecoveryAction::InitEl0Observed
     );
     assert_eq!(
-        monitor.observe(Some(&handoff), 500, true),
+        monitor.observe(Some(&init_el0), 500, true),
         RecoveryAction::Continue
     );
 }
@@ -121,9 +126,31 @@ fn committed_handoff_survives_a_missed_online_poll() {
     let handoff = frame(2, BootPhase::KernelHandoff, FailureReason::None);
     assert_eq!(
         monitor.observe(Some(&handoff), 10, false),
-        RecoveryAction::KernelHandoff
+        RecoveryAction::Continue
     );
-    assert_eq!(monitor.observe(None, 1000, false), RecoveryAction::Continue);
+    assert_eq!(monitor.observe(None, 209, false), RecoveryAction::Continue);
+    assert_eq!(monitor.observe(None, 210, false), RecoveryAction::SafeHalt);
+}
+
+#[test]
+fn kernel_handoff_is_not_success_until_init_executes_el0_syscall() {
+    let mut monitor = supervisor(0);
+    let handoff = frame(2, BootPhase::KernelHandoff, FailureReason::None);
+    assert_eq!(
+        monitor.observe(Some(&handoff), 10, false),
+        RecoveryAction::Continue
+    );
+    let init_el0 = frame(3, BootPhase::InitEl0Syscall, FailureReason::None);
+    assert_eq!(
+        monitor.observe(Some(&init_el0), 11, false),
+        RecoveryAction::InitEl0Observed
+    );
+
+    let mut missed_both = supervisor(0);
+    assert_eq!(
+        missed_both.observe(Some(&init_el0), 12, false),
+        RecoveryAction::InitEl0Observed
+    );
 }
 
 #[test]
