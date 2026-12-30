@@ -43,20 +43,14 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             return Ok(());
         }
 
-        // Live controller with no card inserted: never hang; fall back safely to DetachedRam.
-        if (present & SDHCI_PRESENT_CARD_INSERTED) == 0 {
-            self.live_card = false;
-            self.initialized = true;
-            self.backing = RootfsBacking::detached_ram(self.total_blocks.max(2048));
-            return Ok(());
-        }
-
         let already_running = (pwr & SDHCI_PWR_ON) != 0
             && (clk & (SDHCI_CLK_INT_EN | SDHCI_CLK_CARD_EN))
                 == (SDHCI_CLK_INT_EN | SDHCI_CLK_CARD_EN);
 
         if already_running {
             // Reuse Stage-0/Stage-1 initialized SD card cleanly without issuing SW_RESET_ALL.
+            // Note: on Tegra210 SDMMC1 (Switch 1), card detect is wired to GPIO_Z1 rather than
+            // SDHCI PRESENT_STATE bit 16, so never reject an already-running controller on CD bit 16.
             self.bus.write16(SDHCI_BLK_SIZE, SDMMC_SECTOR_SIZE as u16);
             self.bus.write8(SDHCI_TIMEOUT_CTRL, 0x0E);
             self.bus.write32(SDHCI_INT_ENABLE, 0xFFFF_FFFF);
@@ -69,6 +63,14 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             self.sdhc = true;
             self.live_card = true;
             self.initialized = true;
+            return Ok(());
+        }
+
+        // Live controller with no card inserted and not yet powered/clocked: fall back safely.
+        if (present & SDHCI_PRESENT_CARD_INSERTED) == 0 {
+            self.live_card = false;
+            self.initialized = true;
+            self.backing = RootfsBacking::detached_ram(self.total_blocks.max(2048));
             return Ok(());
         }
 
