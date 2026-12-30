@@ -105,6 +105,7 @@ pub struct Tegra210Board<'a> {
     dc_init_seq: &'a [RegWrite32],
     pool_offset: usize,
     log_bytes: usize,
+    log_sink: Option<fn(&str)>,
     last_jump: Option<KernelJumpArgs>,
     bringup_report: Option<TegraBringupReport>,
     dram_opp_table: Option<DramOppTable>,
@@ -119,7 +120,7 @@ impl<'a> Tegra210Board<'a> {
             cfg, aux, soc_rev: cfg.soc_rev, strap_id: 0,
             dram_base: cfg.memory_training.dram_base, dram_size_bytes: dram_size,
             framebuffer: None, sdmmc: TegraSdmmc1::from_config(cfg), slice_disk: None,
-            dsi_init_seq: &[], dc_init_seq: &[], pool_offset: 0, log_bytes: 0,
+            dsi_init_seq: &[], dc_init_seq: &[], pool_offset: 0, log_bytes: 0, log_sink: None,
             last_jump: None, bringup_report: None, dram_opp_table: None, dram_opp_phys: None,
             uart_kind_override: None,
         }
@@ -135,6 +136,10 @@ impl<'a> Tegra210Board<'a> {
     pub const fn bringup_report(&self) -> Option<TegraBringupReport> { self.bringup_report }
     pub const fn dram_opp_table(&self) -> Option<&DramOppTable> { self.dram_opp_table.as_ref() }
     pub const fn log_bytes(&self) -> usize { self.log_bytes }
+
+    /// Routes later boot-stage logs to the caller's early console when available.
+    /// The sink owns UART/ring output too, so a message is emitted only once.
+    pub fn set_log_sink(&mut self, sink: Option<fn(&str)>) { self.log_sink = sink; }
 
     /// Runs full Tegra X1 cold-boot bring-up (IRAM/detached tests only; NEVER call from DRAM).
     pub fn bringup_silicon(&mut self) -> Result<TegraBringupReport, &'static str> {
@@ -261,6 +266,10 @@ impl PlatformBootBoard for Tegra210Board<'_> {
 
     fn log_str(&mut self, msg: &str) {
         self.log_bytes = self.log_bytes.saturating_add(msg.len());
+        if let Some(sink) = self.log_sink {
+            sink(msg);
+            return;
+        }
         if self.aux.live_uart && self.aux.uart_base != 0 {
             if self.dram_base == RESIDENT_EL3_MONITOR_BASE {
                 unsafe { append_raw_boot_log_ring(SWITCH1_BOOT_LOG_PHYS_BASE as *mut u8, msg.as_bytes(), true) };

@@ -26,7 +26,7 @@ use boot_board_tegra210_switch1::devices::fb_console::{
 use boot_board_tegra210_switch1::devices::regs::{
     APB_MISC_GP_HIDREV, UART_LSR, UART_LSR_THRE, UART_THR_RBR,
 };
-use boot_board_tegra210_switch1::{Tegra210Board, TegraAuxMmio, format_dram_opp_summary};
+use boot_board_tegra210_switch1::{Tegra210Board, TegraAuxMmio, format_dram_opp_summary, panic_report};
 use boot_stage_core::config::{
     BootDisplayConfig, BootMemoryTrainingConfig, BootPmicConfig, BootStageConfig,
     BootStorageConfig, BootStorageKind, SocRevision,
@@ -223,6 +223,8 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
         unsafe { (*FB_CONSOLE.0.get()).write_str(summary) };
     }
 
+    board.set_log_sink(Some(early_log));
+
     let mut core = BootStageCore::new(board);
     match core.boot() {
         Ok(BootStageOutcome::JumpedToKernel(summary)) => {
@@ -379,11 +381,10 @@ fn halt_cpu() -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
-    early_log("[DINOBOOT-STAGE1] PANIC");
-    if let Some(msg) = info.message().as_str() {
-        early_log(": ");
-        early_log(msg);
-    }
-    early_log("\n");
+    panic_report::emit_panic(
+        info.message(),
+        info.location().map(|loc| (loc.file(), loc.line())),
+        early_log,
+    );
     halt_cpu()
 }
