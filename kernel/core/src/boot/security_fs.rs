@@ -145,8 +145,12 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
 ) -> Option<DinoFs> {
     let mut read_buf = [0u8; 64];
     let mut mounted_fs: Option<DinoFs> = None;
+    let mut blk_sectors = 0u64;
+    let mut blk_diag = 0u64;
     let fs_res: Option<Result<(u64, u32, usize, bool), HalError>> =
         if let Some(blk) = devices.boot_block_mut() {
+            blk_sectors = blk.sector_count();
+            blk_diag = blk.diag_bits();
             let init_res = match DinoFs::mount(blk) {
                 Ok(existing) => Ok((existing, true)),
                 Err(_) => {
@@ -204,8 +208,8 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
             let msg = core::str::from_utf8(&read_buf[..n]).unwrap_or("<bin>");
             let _ = writeln!(
                 con,
-                "[dinofs]   OK gen={} alloc_groups={} pre_populated={} crc32c_hw=true motd={:?}",
-                generation, ags, pre_populated, msg
+                "[dinofs]   OK gen={} alloc_groups={} pre_populated={} sectors={} diag=0x{:x} crc32c_hw=true motd={:?}",
+                generation, ags, pre_populated, blk_sectors, blk_diag, msg
             );
         }
         Some(Err(e)) => {

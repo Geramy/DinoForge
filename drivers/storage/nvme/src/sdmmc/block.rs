@@ -131,6 +131,15 @@ impl<B: SdhciBus> BlockHw for TegraSdmmcCore<B> {
         fence(Ordering::SeqCst);
         Ok(())
     }
+
+    fn hw_diag_bits(&self) -> u64 {
+        let kind_id = self.backing.kind() as u64;
+        let exts = (self.backing.extent_count() as u64).min(0xFFFF);
+        (self.init_diag & 0x00FF_FFFF_FFFF)
+            | ((self.live_card as u64) << 40)
+            | ((kind_id & 0xF) << 44)
+            | (exts << 48)
+    }
 }
 
 /// Instantiates, initializes, and resolves rootfs backing for a Tegra210 SDMMC `BlockEngine`.

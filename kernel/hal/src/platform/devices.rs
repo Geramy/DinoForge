@@ -88,6 +88,9 @@ pub trait BlockDevice {
     fn flush(&mut self) -> Result<(), HalError> {
         Ok(())
     }
+    fn diag_bits(&self) -> u64 {
+        0
+    }
 }
 
 /// Null block device used when a machine manifest defines no fixed block controller.

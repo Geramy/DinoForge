@@ -31,6 +31,9 @@ pub trait BlockHw: DriverMeta {
     fn hw_flush(&mut self) -> Result<(), HalError> {
         Ok(())
     }
+    fn hw_diag_bits(&self) -> u64 {
+        0
+    }
 
     /// Optional virtual address of the controller's real DMA bounce buffer (if the leaf copies
     /// between caller buffers and an internal DMA frame).
@@ -214,5 +217,9 @@ impl<H: BlockHw, D: DmaCoherency> BlockDevice for BlockEngine<H, D> {
 
     fn flush(&mut self) -> Result<(), HalError> {
         BlockEngine::flush(self)
+    }
+
+    fn diag_bits(&self) -> u64 {
+        self.hw.hw_diag_bits()
     }
 }

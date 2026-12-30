@@ -19,8 +19,22 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         }
 
         let present = self.bus.read32(SDHCI_PRESENT_STATE);
-        let pwr = self.bus.read8(SDHCI_PWR_CTRL);
-        let clk = self.bus.read16(SDHCI_CLK_CTRL);
+        let pwr8 = self.bus.read8(SDHCI_PWR_CTRL);
+        let pwr = if pwr8 != 0 {
+            pwr8
+        } else {
+            ((self.bus.read32(SDHCI_HOST_CTRL) >> 8) & 0xFF) as u8
+        };
+        let clk16 = self.bus.read16(SDHCI_CLK_CTRL);
+        let clk = if clk16 != 0 {
+            clk16
+        } else {
+            (self.bus.read32(SDHCI_CLK_CTRL) & 0xFFFF) as u16
+        };
+        self.init_diag = (present as u64 & 0xFF)
+            | ((pwr as u64) << 8)
+            | ((clk as u64) << 16)
+            | (((present as u64 >> 16) & 0xFF) << 32);
 
         // Passive mock MMIO (e.g. unpopulated host RAM test buffer): program standard regs only.
         if present == 0 && pwr == 0 && clk == 0 {
