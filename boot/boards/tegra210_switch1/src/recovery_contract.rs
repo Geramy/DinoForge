@@ -65,7 +65,7 @@ impl RecoveryFrame {
             commit: 0,
         };
         frame.checksum = checksum(&frame.words()[..8]);
-        frame.commit = !frame.checksum;
+        frame.commit = commit_for(frame.checksum);
         frame
     }
 
@@ -106,7 +106,7 @@ impl RecoveryFrame {
             || self.session != expected_session
             || self.sequence <= previous_sequence
             || self.reserved != 0
-            || self.commit != !self.checksum
+            || self.commit != commit_for(self.checksum)
             || self.checksum != checksum(&self.words()[..8])
         {
             return None;
@@ -118,6 +118,10 @@ impl RecoveryFrame {
             _ => None,
         }
     }
+}
+
+const fn commit_for(checksum: u32) -> u32 {
+    if checksum == u32::MAX { 1 } else { !checksum }
 }
 
 // Bitwise CRC32 keeps this protocol usable before alloc and hardware CRC are available.

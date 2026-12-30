@@ -15,11 +15,13 @@ mod el3_monitor;
 mod entry;
 mod handoff;
 mod profiles;
+mod recovery;
 
 use boot_board_tegra210_switch1::devices::regs::{
     APB_MISC_GP_HIDREV, UART_LSR, UART_LSR_THRE, UART_THR_RBR,
 };
 use boot_board_tegra210_switch1::{Tegra210Board, TegraAuxMmio};
+use boot_board_tegra210_switch1::recovery_contract::FailureReason;
 use boot_stage_core::config::{
     BootDisplayConfig, BootMemoryTrainingConfig, BootPmicConfig, BootStageConfig,
     BootStorageConfig, BootStorageKind, SocRevision,
@@ -135,6 +137,7 @@ fn probe_platform(fdt: Option<FdtView<'_>>) -> (PlatformKind, u64, u8) {
 
 fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
     early_log("[DINOBOOT-STAGE1] platform=tegra210 attaching DRAM + SDMMC1/DC0/DSI/GICv2\n");
+    recovery::stage1_online();
 
     let aux = TegraAuxMmio {
         flow_base: TEGRA_FLOW_BASE,
@@ -158,6 +161,7 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
         early_log("[DINOBOOT-STAGE1] FATAL: DRAM attach / peripheral bringup failed: ");
         early_log(err);
         early_log("\n");
+        recovery::failure(FailureReason::Silicon, err);
         halt_cpu();
     }
 
@@ -172,16 +176,19 @@ fn boot_tegra210(fdt_ptr: u64, uart_base: u64) -> ! {
                     early_log("[DINOBOOT-STAGE1] UnlockedDev (UNVERIFIED) & HHDM mapped -> executing AArch64 kernel handoff\n");
                 }
             }
+            recovery::kernel_handoff();
             unsafe { handoff::jump_to_kernel(&summary.jump_args) }
         }
         Ok(BootStageOutcome::ChainloadedRecovery) => {
             early_log("[DINOBOOT-STAGE1] Recovery chainload requested; halting\n");
+            recovery::failure(FailureReason::StageCore, "recovery hook returned without transfer");
             halt_cpu();
         }
         Err(err) => {
             early_log("[DINOBOOT-STAGE1] FATAL: BootStageCore failed: ");
             early_log(err);
             early_log("\n");
+            recovery::failure(FailureReason::StageCore, err);
             halt_cpu();
         }
     }
@@ -327,5 +334,6 @@ fn panic(info: &PanicInfo<'_>) -> ! {
         early_log(msg);
     }
     early_log("\n");
+    recovery::failure(FailureReason::Panic, info.message().as_str().unwrap_or("stage1 panic"));
     halt_cpu()
 }
