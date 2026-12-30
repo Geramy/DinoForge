@@ -194,6 +194,7 @@ pub fn build_manifest_from_summary(
             dma_coherent: true,
         },
         boot: BootSection {
+            psci_conduit: None,
             protocol: "uefi".into(),
             firmware_table: fw_table,
             console: vec!["gop".into()],

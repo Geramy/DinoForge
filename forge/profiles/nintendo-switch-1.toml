@@ -53,6 +53,7 @@ dma_coherent = true
 [boot]
 protocol = "uefi"
 firmware_table = "devicetree"
+psci_conduit = "smc"
 console = ["serial", "gop"]
 soc_rev = "T210"
 car_base = 0x60006000
@@ -241,7 +242,7 @@ virtual_mmio_bridge = true
 
 [[drivers.fixed]]
 name = "serial0"
-driver = "pl011-uart"
+driver = "tegra210-uarta"
 bus = "mmio"
 base = 0x70006000
 

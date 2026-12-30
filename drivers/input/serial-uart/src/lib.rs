@@ -9,6 +9,8 @@ use kernel_driver_kit::console_crtp::{CharSinkHw, ConsoleEngine};
 use kernel_driver_kit::{DriverKind, DriverMeta};
 use kernel_hal::{MmioBus8, RegBus8};
 
+pub mod devices;
+
 pub struct Ns16550Hw<B: RegBus8> {
     bus: B,
 }

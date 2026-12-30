@@ -1,7 +1,7 @@
 use crate::device_table::{classify_driver, fixed_bytes_literal};
 use crate::emitters::{EmitterPipeline, MachineEmitPlan};
 use anyhow::{Context, Result};
-use forge_manifest::{ArchKind, MachineManifest};
+use forge_manifest::{ArchKind, MachineManifest, PsciConduit};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -84,12 +84,21 @@ fn write_arch_and_consts(
             "pub type TargetArch = kernel_arch_x86_64::X86_64Arch;\n\
              pub type TargetDma = kernel_arch_x86_64::X86_64DmaCoherency;"
         )?,
-        ArchKind::Aarch64 => writeln!(
-            out,
-            "pub type TargetArch = kernel_arch_aarch64::Aarch64Arch<{}>;\n\
-             pub type TargetDma = kernel_arch_aarch64::Aarch64CoherentDma;",
-            manifest.cpu.page_size
-        )?,
+        ArchKind::Aarch64 => {
+            let gicv2 = manifest.cpu.irq_chip == "gicv2";
+            let psci_smc = manifest.boot.psci_conduit == Some(PsciConduit::Smc);
+            let arch_params = match (gicv2, psci_smc) {
+                (false, false) => manifest.cpu.page_size.to_string(),
+                (true, false) => format!("{}, true", manifest.cpu.page_size),
+                (false, true) => format!("{}, false, true", manifest.cpu.page_size),
+                (true, true) => format!("{}, true, true", manifest.cpu.page_size),
+            };
+            writeln!(
+                out,
+                "pub type TargetArch = kernel_arch_aarch64::Aarch64Arch<{arch_params}>;\n\
+                 pub type TargetDma = kernel_arch_aarch64::Aarch64CoherentDma;"
+            )?
+        }
         ArchKind::Riscv64 => writeln!(
             out,
             "pub type TargetArch = kernel_arch_riscv64::Riscv64Arch;\n\

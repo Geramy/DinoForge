@@ -6,6 +6,7 @@ use kernel_arch_aarch64::gic::{
     dispatch_registered_irq, invoke_resched_hook, invoke_timer_hook, register_irq_handler,
     register_resched_hook, register_timer_hook, unregister_irq_handler,
 };
+use kernel_arch_aarch64::smp::psci_uses_smc;
 use kernel_arch_aarch64::{
     Aarch64Arch, mmio_read8, mmio_read16, mmio_read32, mmio_read64, mmio_read64_lo_hi,
     mmio_write8, mmio_write16, mmio_write32, mmio_write64, mmio_write64_lo_hi,
@@ -22,6 +23,15 @@ fn aarch64_arch_4k_and_16k_const_geometry() {
     assert_eq!(<Aarch64Arch<16384> as Arch>::PAGE_SIZE, 16384);
     assert_eq!(<Aarch64Arch<16384> as Arch>::CACHE_LINE, 128);
     assert_eq!(<<Aarch64Arch<16384> as Arch>::PageTable as PageTable>::LEVELS, 3);
+}
+
+#[test]
+fn switch_profile_selects_smc_without_changing_default_hvc() {
+    <Aarch64Arch<4096, true, true> as Arch>::early_init();
+    assert!(psci_uses_smc());
+
+    <Aarch64Arch<4096> as Arch>::early_init();
+    assert!(!psci_uses_smc());
 }
 
 #[repr(C, align(64))]

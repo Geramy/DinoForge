@@ -7,7 +7,7 @@ pub mod schema;
 
 pub use boot::{
     BootConfig, BootDisplayCfg, BootMemoryTrainingCfg, BootPmicCfg, BootPmicRailCfg, BootSection,
-    BootStorageCfg, RamProfileCfg, RegWriteCfg,
+    BootStorageCfg, PsciConduit, RamProfileCfg, RegWriteCfg,
 };
 pub use drivers::{DriversSection, FixedDriver, HotplugDrivers};
 pub use schema::{

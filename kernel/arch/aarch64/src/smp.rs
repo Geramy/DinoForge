@@ -1,9 +1,13 @@
 //! AArch64 SMP secondary-core bring-up (PSCI `CPU_ON` `0xC400_0003` + real EL1 AP entry stub)
 //! and `TPIDR_EL0` user TLS.
 
+mod conduit;
+
+pub use conduit::{psci_uses_smc, set_psci_use_smc};
+
 #[cfg(target_os = "none")]
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use kernel_hal::{CpuId, HalError};
 #[cfg(target_os = "none")]
 use kernel_hal::{PageTable as _, VirtAddr};
@@ -20,8 +24,6 @@ const PSCI_ALREADY_ON: i64 = -4;
 #[cfg(target_os = "none")]
 const PSCI_INVALID_ADDRESS: i64 = -9;
 
-/// Conduit selector: `false` = `hvc #0` (QEMU `virt` / EL2 hypervisor), `true` = `smc #0` (TF-A).
-static PSCI_USE_SMC: AtomicBool = AtomicBool::new(false);
 static AP_ENTRY_CALLBACK: AtomicU64 = AtomicU64::new(0);
 static AP_ONLINE_COUNT: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "none")]
@@ -214,11 +216,6 @@ pub fn prepare_ap_boot_args(cpu_id: u64, stack_top: u64) -> ApBootArgs {
     }
 }
 
-/// Configures whether PSCI calls use `smc #0` (`true`) or `hvc #0` (`false`, default).
-pub fn set_psci_use_smc(use_smc: bool) {
-    PSCI_USE_SMC.store(use_smc, Ordering::Release);
-}
-
 /// Invokes PSCI `CPU_ON` (`0xC400_0003`) via the configured HVC/SMC conduit.
 pub fn psci_cpu_on(target_mpidr: u64, entry_phys: u64, context_id: u64) -> Result<(), HalError> {
     if (entry_phys & 0x3) != 0 {
@@ -228,7 +225,7 @@ pub fn psci_cpu_on(target_mpidr: u64, entry_phys: u64, context_id: u64) -> Resul
     #[cfg(target_os = "none")]
     {
         let ret: i64;
-        if PSCI_USE_SMC.load(Ordering::Acquire) {
+        if psci_uses_smc() {
             unsafe {
                 asm!(
                     "smc #0",

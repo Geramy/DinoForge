@@ -4,7 +4,23 @@ use kernel_hal::{DmaCoherency, VirtAddr};
 
 use super::Aarch64Arch;
 
-impl<const PAGE_SIZE_BYTES: usize> Aarch64Arch<PAGE_SIZE_BYTES> {
+impl<const PAGE_SIZE_BYTES: usize, const GICV2: bool, const PSCI_SMC: bool>
+    Aarch64Arch<PAGE_SIZE_BYTES, GICV2, PSCI_SMC>
+{
+    /// Registers AArch64 single-register ISV-safe MMIO read/write hooks into `kernel_hal`.
+    pub fn register_isv_mmio_ops() {
+        kernel_hal::register_mmio_ops(kernel_hal::MmioOps {
+            read8: crate::mmio::mmio_read8,
+            write8: crate::mmio::mmio_write8,
+            read16: crate::mmio::mmio_read16,
+            write16: crate::mmio::mmio_write16,
+            read32: crate::mmio::mmio_read32,
+            write32: crate::mmio::mmio_write32,
+            read64: crate::mmio::mmio_read64,
+            write64: crate::mmio::mmio_write64,
+        });
+    }
+
     /// ISV-safe 8-bit Device-nGnRnE CSR read (`ldrb`).
     ///
     /// # Safety

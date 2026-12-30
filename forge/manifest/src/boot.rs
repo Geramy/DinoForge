@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 pub struct BootSection {
     pub protocol: String,
     pub firmware_table: String,
+    /// PSCI call conduit used by the compiled AArch64 kernel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psci_conduit: Option<PsciConduit>,
     #[serde(default)]
     pub console: Vec<String>,
     #[serde(default)]
@@ -38,6 +41,13 @@ pub struct BootSection {
     pub uart_base: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timer_base: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PsciConduit {
+    Hvc,
+    Smc,
 }
 
 pub type BootConfig = BootSection;

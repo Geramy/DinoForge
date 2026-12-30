@@ -1,7 +1,10 @@
-//! ARM64 GICv3 + ARM Generic Virtual Timer (`CNTV` PPI 27) hardware IRQ driver
+//! ARM64 GICv2/GICv3 + ARM Generic Virtual Timer (`CNTV` PPI 27) hardware IRQ driver
 //! with shared SPI/PPI handler registration and timer preemption hook.
 
+#[cfg(target_os = "none")]
+mod irq;
 mod its;
+mod v2;
 
 pub use its::{GITS_TRANSLATER_PHYS, configure_its_msi, is_its_active};
 
@@ -39,18 +42,23 @@ static TIMER_FREQ_HZ: AtomicU64 = AtomicU64::new(62_500_000);
 #[cfg(target_os = "none")]
 static NEXT_TICK_CNT: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static GIC_ACTIVE: AtomicBool = AtomicBool::new(false);
+static GICV2_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 static TIMER_HOOK: AtomicU64 = AtomicU64::new(0);
 static RESCHED_HOOK: AtomicU64 = AtomicU64::new(0);
 static IRQ_HANDLERS: [AtomicU64; MAX_IRQS] = [const { AtomicU64::new(0) }; MAX_IRQS];
 
-/// Configures and enables a GICv3 Shared Peripheral Interrupt (`irq_id >= 32`), routing it to CPU 0.
+/// Configures and enables a Shared Peripheral Interrupt (`irq_id >= 32`), routing it to CPU 0.
 pub fn enable_spi(irq_id: u32) {
     if irq_id < 32 || (irq_id as usize) >= MAX_IRQS {
         return;
     }
     #[cfg(target_os = "none")]
     if GIC_ACTIVE.load(Ordering::Acquire) {
+        if GICV2_ACTIVE.load(Ordering::Acquire) {
+            v2::enable_spi(irq_id);
+            return;
+        }
         unsafe {
             let word = (irq_id / 32) as u64;
             let bit = 1u32 << (irq_id % 32);
@@ -71,13 +79,17 @@ pub fn enable_spi(irq_id: u32) {
     }
 }
 
-/// Masks a GICv3 Shared Peripheral Interrupt (`irq_id >= 32`) via `GICD_ICENABLER`.
+/// Masks a Shared Peripheral Interrupt (`irq_id >= 32`) via `GICD_ICENABLER`.
 pub fn disable_spi(irq_id: u32) {
     if irq_id < 32 || (irq_id as usize) >= MAX_IRQS {
         return;
     }
     #[cfg(target_os = "none")]
     if GIC_ACTIVE.load(Ordering::Acquire) {
+        if GICV2_ACTIVE.load(Ordering::Acquire) {
+            v2::disable_spi(irq_id);
+            return;
+        }
         unsafe {
             let word = (irq_id / 32) as u64;
             let bit = 1u32 << (irq_id % 32);
@@ -156,6 +168,7 @@ pub fn dispatch_registered_irq(irq_id: u32) -> bool {
 /// GICv3 ITS (when present), and arms the ARM Generic Virtual Timer (`CNTV`, PPI 27) at `tick_hz`.
 #[cfg(target_os = "none")]
 pub fn init_gicv3_and_timer(tick_hz: u32) -> u64 {
+    GICV2_ACTIVE.store(false, Ordering::Release);
     let freq: u64;
     unsafe { asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack)) };
     let freq = freq.max(1);
@@ -223,8 +236,14 @@ pub fn init_gicv3_and_timer(tick_hz: u32) -> u64 {
 
 #[cfg(not(target_os = "none"))]
 pub fn init_gicv3_and_timer(_tick_hz: u32) -> u64 {
+    GICV2_ACTIVE.store(false, Ordering::Release);
     GIC_ACTIVE.store(true, Ordering::Release);
     62_500
+}
+
+/// Initializes the Tegra210 GIC-400 CPU interface and virtual timer.
+pub fn init_gicv2_and_timer(tick_hz: u32) -> u64 {
+    v2::init_and_timer(tick_hz)
 }
 
 /// Initializes a secondary AArch64 core's GICv3 Redistributor, LPI tables (when ITS is active),
@@ -232,6 +251,10 @@ pub fn init_gicv3_and_timer(_tick_hz: u32) -> u64 {
 #[cfg(target_os = "none")]
 pub fn init_secondary_cpu_gic_and_timer(cpu_id: u64) {
     if crate::apple::is_aic_active() || !GIC_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    if GICV2_ACTIVE.load(Ordering::Acquire) {
+        v2::init_secondary_cpu_and_timer(cpu_id);
         return;
     }
     let gicr = GICR_BASE + cpu_id * GICR_STRIDE;
@@ -252,7 +275,10 @@ pub fn init_secondary_cpu_gic_and_timer(cpu_id: u64) {
         let igroup = mmio_read32(gicr_sgi + 0x080);
         mmio_write32(gicr_sgi + 0x080, igroup | 0xFFFF | (1 << PPI_VTIMER));
         mmio_write32(gicr_sgi + 0x400, 0x8080_8080);
-        mmio_write32(gicr_sgi + 0x400 + ((PPI_VTIMER / 4) as u64) * 4, 0x8080_8080);
+        mmio_write32(
+            gicr_sgi + 0x400 + ((PPI_VTIMER / 4) as u64) * 4,
+            0x8080_8080,
+        );
         mmio_write32(gicr_sgi + 0x100, 0xFFFF | (1 << PPI_VTIMER));
 
         asm!(
@@ -263,7 +289,8 @@ pub fn init_secondary_cpu_gic_and_timer(cpu_id: u64) {
         );
         let now_cnt: u64;
         asm!("mrs {}, cntvct_el0", out(reg) now_cnt, options(nomem, nostack));
-        NEXT_TICK_CNT[(cpu_id as usize).min(15)].store(now_cnt.saturating_add(reload), Ordering::Relaxed);
+        NEXT_TICK_CNT[(cpu_id as usize).min(15)]
+            .store(now_cnt.saturating_add(reload), Ordering::Relaxed);
         asm!(
             "msr cntv_tval_el0, {reload}", "mov x9, #1", "msr cntv_ctl_el0, x9", "isb",
             reload = in(reg) reload, out("x9") _, options(nomem, nostack)
@@ -302,84 +329,18 @@ pub fn arm_subtick_oneshot_ns(delta_ns: u64) {
     let _ = delta_ns;
 }
 
-/// Broadcasts an ARM64 GICv3 SGI (`SGI_RESCHED`) to all other CPUs via `ICC_SGI1R_EL1`
-/// (IRM = 1) so idle cores sleeping in `wfi` wake immediately on IRQ task wakeups.
+/// Broadcasts a reschedule SGI to other CPUs so idle cores wake from `wfi`.
 #[inline]
 pub fn send_resched_sgi() {
     #[cfg(target_os = "none")]
     if GIC_ACTIVE.load(Ordering::Acquire) && !crate::apple::is_aic_active() {
+        if GICV2_ACTIVE.load(Ordering::Acquire) {
+            v2::send_resched_sgi();
+            return;
+        }
         let sgi1r: u64 = (1u64 << 40) | ((SGI_RESCHED as u64) << 24);
         unsafe {
             asm!("dsb ishst; msr S3_0_C12_C11_5, {}; isb", in(reg) sgi1r, options(nomem, nostack));
-        }
-    }
-}
-
-#[cfg(target_os = "none")]
-#[unsafe(no_mangle)]
-pub extern "C" fn dinoforge_aarch64_irq_handler() {
-    if crate::apple::is_aic_active() {
-        crate::apple::handle_aic_irq();
-        return;
-    }
-    if !GIC_ACTIVE.load(Ordering::Acquire) {
-        return;
-    }
-    let iar: u64;
-    unsafe {
-        asm!("mrs {}, S3_0_C12_C12_0", out(reg) iar, options(nomem, nostack)); // ICC_IAR1_EL1
-    }
-    let intid = (iar & 0x00FF_FFFF) as u32;
-    if intid == PPI_VTIMER {
-        let reload = TIMER_RELOAD.load(Ordering::Relaxed).max(1000);
-        let mpidr: u64;
-        let now_cnt: u64;
-        unsafe {
-            asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack));
-            asm!("mrs {}, cntvct_el0", out(reg) now_cnt, options(nomem, nostack));
-        }
-        let cpu = ((mpidr & 0xFF) as usize).min(15);
-        let next_periodic = NEXT_TICK_CNT[cpu].load(Ordering::Relaxed);
-        let early_subtick = next_periodic != 0 && now_cnt.saturating_add(reload / 4) < next_periodic;
-        let next_tval = if early_subtick {
-            next_periodic.saturating_sub(now_cnt).clamp(1, reload)
-        } else {
-            if cpu == 0 {
-                IRQ_TICKS.fetch_add(1, Ordering::Relaxed);
-            }
-            NEXT_TICK_CNT[cpu].store(now_cnt.saturating_add(reload), Ordering::Relaxed);
-            reload
-        };
-        unsafe {
-            asm!("msr cntv_tval_el0, {}; isb", in(reg) next_tval, options(nomem, nostack));
-            asm!("msr S3_0_C12_C12_1, {}; isb", in(reg) iar, options(nomem, nostack)); // ICC_EOIR1_EL1
-        }
-        invoke_timer_hook();
-        return;
-    }
-    if intid == SGI_RESCHED {
-        unsafe {
-            asm!("msr S3_0_C12_C12_1, {}; isb", in(reg) iar, options(nomem, nostack)); // ICC_EOIR1_EL1
-        }
-        invoke_resched_hook();
-        return;
-    }
-    if intid < 1020 || intid >= 8192 {
-        let vec = if intid >= 8192 { intid - 8192 } else { intid };
-        let reg_handled = dispatch_registered_irq(vec);
-        let hw_rc = crate::syscall::dispatch_hw_irq_code(vec);
-        let handled = reg_handled || hw_rc > 0;
-        if !handled && intid < 1020 && intid >= 32 {
-            // Unhandled level-sensitive SPI: mask in GICD before EOI to prevent IRQ livelock.
-            disable_spi(intid);
-        }
-        unsafe {
-            asm!("msr S3_0_C12_C12_1, {}; isb", in(reg) iar, options(nomem, nostack)); // ICC_EOIR1_EL1
-        }
-        if hw_rc >= 2 {
-            invoke_resched_hook();
-        } else if reg_handled && hw_rc <= 0 {
-            send_resched_sgi();
         }
     }
 }

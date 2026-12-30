@@ -4,9 +4,9 @@ mod helpers;
 mod mmio_ops;
 mod pmu;
 
-pub use helpers::decode_ctr_el0_strides;
 #[cfg(target_os = "none")]
 pub(crate) use helpers::clean_dcache_pou_range;
+pub use helpers::decode_ctr_el0_strides;
 pub(crate) use helpers::normalize_cpu_sysregs;
 pub use mmio_ops::Aarch64CoherentDma;
 
@@ -21,33 +21,27 @@ use kernel_hal::{Arch, CpuId, HalError, MsiConfig, SyscallHandler, TimerInfo, Vm
 
 use crate::{apple, context, gic, paging, simd_mem, smp, syscall};
 
-/// Parameterized AArch64 arch supporting both standard 4 KiB pages (QEMU `virt` / ARM servers)
-/// and 16 KiB base pages (Apple Silicon M-series / M5 Max).
-pub struct Aarch64Arch<const PAGE_SIZE_BYTES: usize = 4096>;
+/// AArch64 page size, interrupt controller, and PSCI conduit selected by the machine profile.
+pub struct Aarch64Arch<
+    const PAGE_SIZE_BYTES: usize = 4096,
+    const GICV2: bool = false,
+    const PSCI_SMC: bool = false,
+>;
 
-impl<const PAGE_SIZE_BYTES: usize> Aarch64Arch<PAGE_SIZE_BYTES> {
+impl<const PAGE_SIZE_BYTES: usize, const GICV2: bool, const PSCI_SMC: bool>
+    Aarch64Arch<PAGE_SIZE_BYTES, GICV2, PSCI_SMC>
+{
     /// Decodes an ARM64 `MIDR_EL1` value into [`CoreClass::Performance`] vs [`CoreClass::Efficiency`].
     #[inline]
     pub const fn midr_to_core_class(midr: u64) -> CoreClass {
         pmu::midr_to_core_class(midr)
     }
 
-    /// Registers AArch64 single-register ISV-safe MMIO read/write hooks into `kernel_hal`.
-    pub fn register_isv_mmio_ops() {
-        kernel_hal::register_mmio_ops(kernel_hal::MmioOps {
-            read8: crate::mmio::mmio_read8,
-            write8: crate::mmio::mmio_write8,
-            read16: crate::mmio::mmio_read16,
-            write16: crate::mmio::mmio_write16,
-            read32: crate::mmio::mmio_read32,
-            write32: crate::mmio::mmio_write32,
-            read64: crate::mmio::mmio_read64,
-            write64: crate::mmio::mmio_write64,
-        });
-    }
 }
 
-impl<const PAGE_SIZE_BYTES: usize> Arch for Aarch64Arch<PAGE_SIZE_BYTES> {
+impl<const PAGE_SIZE_BYTES: usize, const GICV2: bool, const PSCI_SMC: bool> Arch
+    for Aarch64Arch<PAGE_SIZE_BYTES, GICV2, PSCI_SMC>
+{
     const NAME: &'static str = "aarch64";
     const PAGE_SIZE: usize = PAGE_SIZE_BYTES;
     const CACHE_LINE: usize = if PAGE_SIZE_BYTES == 16384 { 128 } else { 64 };
@@ -64,6 +58,7 @@ impl<const PAGE_SIZE_BYTES: usize> Arch for Aarch64Arch<PAGE_SIZE_BYTES> {
     fn early_init() {
         Self::register_isv_mmio_ops();
         helpers::normalize_cpu_sysregs();
+        smp::set_psci_use_smc(PSCI_SMC);
     }
 
     fn simd_move_width_bytes() -> usize {
@@ -124,16 +119,20 @@ impl<const PAGE_SIZE_BYTES: usize> Arch for Aarch64Arch<PAGE_SIZE_BYTES> {
     }
 
     fn init_traps_and_timer(tick_hz: u32) -> TimerInfo {
-        // Install VBAR_EL1 vectors BEFORE enabling GICv3/Apple AIC + timer IRQs
+        // Install VBAR_EL1 vectors before enabling the interrupt controller and timer IRQs.
         syscall::install_vectors();
         let ticks_per_ms = if PAGE_SIZE_BYTES == 16384 {
             apple::init_aic_and_timer(tick_hz)
+        } else if GICV2 {
+            gic::init_gicv2_and_timer(tick_hz)
         } else {
             gic::init_gicv3_and_timer(tick_hz)
         };
         TimerInfo {
             irq_chip_name: if PAGE_SIZE_BYTES == 16384 {
                 "apple-aic"
+            } else if GICV2 {
+                "gicv2"
             } else {
                 "gicv3"
             },

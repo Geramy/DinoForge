@@ -49,7 +49,7 @@ fn generates_clean_machine_cfg_for_qemu_x86_64_aarch64_riscv64_and_apple_m5() {
         ("moto-edge70-fusion.toml", "Aarch64Arch<4096>", "C", "Adreno810Device"),
         (
             "nintendo-switch-1.toml",
-            "Aarch64Arch<4096>",
+            "Aarch64Arch<4096, true, true>",
             "C",
             "TegraGm20bDevice<TargetDma>",
         ),
@@ -403,7 +403,7 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
         fs::read_to_string(sw1_gen.generated_include_dir.join("dinoforge/devices.hpp")).unwrap();
 
     for dep in [
-        "drv-pl011-uart",
+        "drv-serial-uart",
         "drv-uefi-gop",
         "drv-tegra-gm20b",
         "drv-display-universal",
@@ -415,6 +415,10 @@ fn generates_direct_concrete_leaves_for_nintendo_switch_1() {
     ] {
         assert!(cargo.contains(dep), "nintendo-switch-1 missing dep {dep}");
     }
+
+    assert!(lib_rs.contains("drv_serial_uart::devices::tegra210::attach_mmio"));
+    assert!(lib_rs.contains("drv_serial_uart::devices::tegra210::TegraUartABus"));
+    assert!(!lib_rs.contains("drv_pl011_uart::Pl011Uart"));
 
     assert!(lib_rs.contains("pub const HAS_TEGRA_GM20B: bool = true;"));
     assert!(lib_rs.contains("pub const HAS_TEGRA_SDMMC: bool = true;"));

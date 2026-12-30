@@ -1,5 +1,5 @@
 use crate::drivers::FixedDriver;
-use crate::schema::{MachineManifest, SUPPORTED_SCHEMA_VERSION};
+use crate::schema::{ArchKind, MachineManifest, SUPPORTED_SCHEMA_VERSION};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 
@@ -29,6 +29,9 @@ impl MachineManifest {
         }
         if !self.cpu.page_size.is_power_of_two() || self.cpu.page_size < 4096 {
             bail!("cpu.page_size must be a power of two >= 4096");
+        }
+        if self.boot.psci_conduit.is_some() && self.machine.arch != ArchKind::Aarch64 {
+            bail!("boot.psci_conduit requires aarch64");
         }
         if !matches!(
             self.boot.protocol.as_str(),

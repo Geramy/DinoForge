@@ -1,4 +1,4 @@
-use forge_manifest::{ArchKind, FixedDriver, FormFactorCfg, MachineManifest};
+use forge_manifest::{ArchKind, FixedDriver, FormFactorCfg, MachineManifest, PsciConduit};
 use std::path::Path;
 
 #[test]
@@ -60,6 +60,9 @@ fn parses_reference_profiles() {
     assert_eq!(sw1.machine.form_factor, FormFactorCfg::Tablet);
     assert_eq!(sw1.cpu.cores, 4);
     assert_eq!(sw1.cpu.irq_chip, "gicv2");
+    assert_eq!(sw1.boot.psci_conduit, Some(PsciConduit::Smc));
+    let qemu_aarch64 = MachineManifest::load(&profiles_dir.join("qemu-aarch64.toml")).unwrap();
+    assert_eq!(qemu_aarch64.boot.psci_conduit, None);
     assert_eq!(sw1.cpu.iommu, "none");
     assert_eq!(sw1.cpu.topology.kernel_cores, vec![0]);
     assert_eq!(sw1.cpu.topology.user_cores, vec![1, 2, 3]);

@@ -164,11 +164,24 @@ pub(crate) fn format_opt_u32(v: Option<u32>) -> String {
     }
 }
 
-/// Emits early UART console drivers (`serial-uart` NS16550 MMIO/PortIO and ARM `pl011-uart`).
+/// Emits early UART console drivers (`serial-uart` NS16550, Tegra UART-A, and ARM PL011).
 pub struct SerialConsoleEmitter;
 
 impl DriverEmitter for SerialConsoleEmitter {
     fn emit(manifest: &MachineManifest, repo_root: &Path, plan: &mut MachineEmitPlan) {
+        if let Some(tegra_drv) = manifest.fixed_driver("tegra210-uarta") {
+            plan.add_dep("drv-serial-uart", repo_root.join("drivers/input/serial-uart"));
+            let serial_base = tegra_drv.base.unwrap_or(0x7000_6000);
+            plan.struct_fields.push(
+                "pub serial0: drv_serial_uart::Ns16550Uart<drv_serial_uart::devices::tegra210::TegraUartABus>,".into(),
+            );
+            plan.init_preludes.push(format!(
+                "let serial0 = drv_serial_uart::devices::tegra210::attach_mmio(boot_info.hhdm_offset + 0x{serial_base:x});"
+            ));
+            plan.init_fields.push("serial0,".into());
+            plan.console_write_stmts.push("self.serial0.write_str(s);".into());
+            plan.has_console_read = true;
+        }
         if let Some(serial_drv) = manifest.fixed_driver("serial-uart") {
             plan.add_dep("drv-serial-uart", repo_root.join("drivers/input/serial-uart"));
             let serial_base = serial_drv.base.unwrap_or(0x3f8);
