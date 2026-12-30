@@ -3,6 +3,7 @@
 mod helpers;
 mod mmio_ops;
 mod pmu;
+mod recovery;
 
 pub use helpers::decode_ctr_el0_strides;
 #[cfg(target_os = "none")]
@@ -18,6 +19,7 @@ pub(crate) fn disarm_lazy_simd_trap_current_cpu() {
 use core::arch::asm;
 use kernel_hal::platform::{CoreClass, PmuStallSample};
 use kernel_hal::{Arch, CpuId, HalError, MsiConfig, SyscallHandler, TimerInfo, VmRegions};
+use runtime_abi::BootInfo;
 
 use crate::{apple, context, gic, paging, simd_mem, smp, syscall};
 
@@ -147,6 +149,14 @@ impl<const PAGE_SIZE_BYTES: usize> Arch for Aarch64Arch<PAGE_SIZE_BYTES> {
 
     fn init_syscalls(handler: SyscallHandler) {
         syscall::init(handler);
+    }
+
+    fn arm_boot_recovery(machine_id: &str, boot_info: &BootInfo) {
+        recovery::arm(machine_id, boot_info);
+    }
+
+    fn acknowledge_init_el0_syscall() {
+        recovery::acknowledge();
     }
 
     unsafe fn enter_userspace(entry_va: u64, user_sp: u64) -> isize {

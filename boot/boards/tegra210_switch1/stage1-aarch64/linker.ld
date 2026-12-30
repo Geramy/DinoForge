@@ -27,6 +27,7 @@ SECTIONS
     .text.el3_monitor : ALIGN(2048) {
         KEEP(*(.text.el3_monitor))
     }
+    ASSERT(SIZEOF(.text.el3_monitor) <= 0xE000, "EL3 resident monitor overlaps PSCI state")
     . = ALIGN(8);
     __el3_monitor_end = .;
 

@@ -13,8 +13,9 @@ use crate::devices::regs::{
     PMC_PARTID_SOR, UART_LSR, UART_LSR_THRE, UART_THR_RBR,
 };
 use crate::devices::sdmmc::TegraSdmmc1;
-use crate::el3_psci::{Gicv2Init, RESIDENT_EL3_MONITOR_BASE, RESIDENT_EL3_RESERVED_SIZE};
+use crate::el3_psci::Gicv2Init;
 use crate::sysconfig_handoff::stage_sysconfig_handoff;
+mod memory_map;
 use boot_stage_core::board::{
     BoardMemoryRegion, BootFileId, KernelJumpArgs, PhysSlice, PlatformBootBoard,
 };
@@ -28,7 +29,7 @@ use boot_stage_core::paging::{PageTableBuilder, PageTableDialect};
 use boot_stage_core::pki_verify::BootVerifyOutcome;
 use boot_stage_core::ramdisk::{SliceBlockSource, find_esp_partition};
 use kernel_driver_kit::mmio::MmioRegion;
-use runtime_abi::{EarlyUartKind, FirmwareTableKind, FramebufferInfo, MemoryKind, PixelFormat};
+use runtime_abi::{EarlyUartKind, FirmwareTableKind, FramebufferInfo, PixelFormat};
 
 /// Auxiliary platform addresses & execution controls supplied by FDT / bare-metal entry / tests.
 #[derive(Debug, Clone, Copy)]
@@ -315,66 +316,7 @@ impl PlatformBootBoard for Tegra210Board<'_> {
     }
 
     fn memory_map_snapshot(&mut self, out: &mut [BoardMemoryRegion]) -> Result<usize, &'static str> {
-        let mut idx = 0usize;
-        let push = |out: &mut [BoardMemoryRegion], i: &mut usize, base, len, kind, usable, ram, mmio| {
-            if len > 0 && *i < out.len() {
-                out[*i] = BoardMemoryRegion { base, len, kind, is_usable_ram: usable, is_ram_backed: ram, is_mmio: mmio };
-                *i += 1;
-            }
-        };
-        let fb_span = self.framebuffer.map(|fb| {
-            let start = fb.phys_base & !0x1F_FFFF;
-            let end = (fb.phys_base.saturating_add(fb.size_bytes.max(0x20_0000)) + 0x1F_FFFF) & !0x1F_FFFF;
-            (start, end)
-        });
-        let push_usable = |out: &mut [BoardMemoryRegion], i: &mut usize, base: u64, end: u64| {
-            if let Some((fb_s, fb_e)) = fb_span && fb_s < end && fb_e > base {
-                if fb_s > base { push(out, i, base, fb_s - base, MemoryKind::Usable, true, true, false); }
-                if end > fb_e { push(out, i, fb_e, end - fb_e, MemoryKind::Usable, true, true, false); }
-            } else if end > base {
-                push(out, i, base, end - base, MemoryKind::Usable, true, true, false);
-            }
-        };
-
-        const TEGRA_STAGE1_POOL_END_OFF: u64 = 0x0800_0000;
-        const MIN_MONITOR_RESERVE: u64 = 0x0001_0000;
-        if self.dram_size_bytes > 0 {
-            let dram_end = self.dram_base.saturating_add(self.dram_size_bytes);
-            if self.dram_base == RESIDENT_EL3_MONITOR_BASE && self.dram_size_bytes > TEGRA_STAGE1_POOL_END_OFF {
-                push(out, &mut idx, self.dram_base, RESIDENT_EL3_RESERVED_SIZE, MemoryKind::Reserved, false, true, false);
-                push(out, &mut idx, self.dram_base + RESIDENT_EL3_RESERVED_SIZE, TEGRA_STAGE1_POOL_END_OFF - RESIDENT_EL3_RESERVED_SIZE, MemoryKind::BootloaderReclaimable, false, true, false);
-                push_usable(out, &mut idx, self.dram_base + TEGRA_STAGE1_POOL_END_OFF, dram_end);
-            } else if self.dram_size_bytes > MIN_MONITOR_RESERVE {
-                push(out, &mut idx, self.dram_base, MIN_MONITOR_RESERVE, MemoryKind::Reserved, false, true, false);
-                push_usable(out, &mut idx, self.dram_base + MIN_MONITOR_RESERVE, dram_end);
-            } else {
-                push(out, &mut idx, self.dram_base, self.dram_size_bytes, MemoryKind::Reserved, false, true, false);
-            }
-        }
-        if let Some((fb_s, fb_e)) = fb_span { push(out, &mut idx, fb_s, fb_e - fb_s, MemoryKind::Framebuffer, false, true, false); }
-        for base in [
-            self.cfg.car_base, self.cfg.pmc_base, self.cfg.mc_base, self.cfg.emc_base,
-            self.cfg.sdmmc_base, self.cfg.dc_base, self.cfg.dsi_base, self.aux.gicd_base, self.aux.gicc_base, self.aux.uart_base,
-        ] {
-            if base != 0 { push(out, &mut idx, base & !0xFFF, 0x1_0000, MemoryKind::Mmio, false, false, true); }
-        }
-        for i in 1..idx {
-            let (key, mut j) = (out[i], i);
-            while j > 0 && out[j - 1].base > key.base { out[j] = out[j - 1]; j -= 1; }
-            out[j] = key;
-        }
-        let mut w = 0usize;
-        for r in 0..idx {
-            let cur = out[r];
-            if w > 0 && cur.is_mmio && out[w - 1].is_mmio && cur.base <= out[w - 1].base.saturating_add(out[w - 1].len) {
-                let end = out[w - 1].base.saturating_add(out[w - 1].len).max(cur.base.saturating_add(cur.len));
-                out[w - 1].len = end - out[w - 1].base;
-                continue;
-            }
-            out[w] = cur;
-            w += 1;
-        }
-        Ok(w)
+        memory_map::snapshot(self, out)
     }
 
     fn exit_boot_services_and_final_map(&mut self, out: &mut [BoardMemoryRegion]) -> Result<usize, &'static str> {

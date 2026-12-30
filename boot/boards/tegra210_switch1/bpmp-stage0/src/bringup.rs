@@ -334,7 +334,7 @@ fn flush_bpmp_cache_and_buffers(entry_phys: u32) {
     memory_barrier();
 }
 
-pub fn launch_ccplex_aarch64(entry_phys: u32) -> ! {
+pub fn launch_ccplex_aarch64(entry_phys: u32) {
     let car = BOOT_CFG.car_base as u32;
     flush_bpmp_cache_and_buffers(entry_phys);
 
@@ -361,10 +361,9 @@ pub fn launch_ccplex_aarch64(entry_phys: u32) -> ! {
     mmio_write32(car + CAR_RST_CPU_CMPLX_CLR, 0x2001_0001);
     mmio_write32(car + CAR_RST_CPUG_CMPLX_CLR, 0x2000_0001);
 
-    // Clear FLOW_CTLR CPU0 halt and halt BPMP cleanly
+    // Release CPU0; the caller retains BPMP to observe Stage-1's bounded boot interval.
     mmio_write32(FLOW_BASE + FLOW_CPU0_CSR, 0x0000_0000);
     mmio_write32(FLOW_BASE + FLOW_HALT_CPU0_EVENTS, 0x0000_0000);
-    halt_bpmp()
 }
 
 /// Marks `PMC_SCRATCH0` RCM recovery bit on fatal error so physical Switch 1 recovers cleanly on reset

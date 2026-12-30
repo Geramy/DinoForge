@@ -12,6 +12,13 @@
 mod bringup;
 mod dram;
 mod entry;
+mod recovery;
+#[path = "../../src/recovery_contract.rs"]
+#[allow(dead_code)]
+mod recovery_contract;
+#[path = "../../src/recovery_mailbox.rs"]
+#[allow(dead_code)]
+mod recovery_mailbox;
 mod sd_load;
 mod sdmmc;
 
@@ -61,7 +68,9 @@ pub extern "C" fn bpmp_main() -> ! {
     uart_put_hex32(stage1_bytes);
     uart_puts(" -> CCPLEX AA64\r\n");
 
-    launch_ccplex_aarch64(CCPLEX_ENTRY_PHYS)
+    let recovery_session = recovery::initialize();
+    launch_ccplex_aarch64(CCPLEX_ENTRY_PHYS);
+    recovery::monitor(recovery_session)
 }
 
 fn fatal_halt(stage: &str, err: &str) -> ! {

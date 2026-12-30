@@ -107,16 +107,28 @@ fn psci_controller_handles_all_psci_1_0_fids_and_errors() {
     }
 
     // CPU_OFF, SYSTEM_OFF, SYSTEM_RESET, and unknown FID
-    assert_eq!(psci.handle_smc(PSCI_CPU_OFF, 0, 0, 0, None), PSCI_RET_SUCCESS);
-    assert_eq!(psci.handle_smc(PSCI_SYSTEM_OFF, 0, 0, 0, None), PSCI_RET_SUCCESS);
+    assert_eq!(
+        psci.handle_smc(PSCI_CPU_OFF, 0, 0, 0, None),
+        PSCI_RET_SUCCESS
+    );
+    assert_eq!(
+        psci.handle_smc(PSCI_SYSTEM_OFF, 0, 0, 0, None),
+        PSCI_RET_SUCCESS
+    );
     assert_eq!(psci.last_system_action(), Some(PSCI_SYSTEM_OFF));
     assert_ne!(pmc[(PMC_CNTRL / 4) as usize] & (1 << 8), 0);
 
-    assert_eq!(psci.handle_smc(PSCI_SYSTEM_RESET, 0, 0, 0, None), PSCI_RET_SUCCESS);
+    assert_eq!(
+        psci.handle_smc(PSCI_SYSTEM_RESET, 0, 0, 0, None),
+        PSCI_RET_SUCCESS
+    );
     assert_eq!(psci.last_system_action(), Some(PSCI_SYSTEM_RESET));
     assert_ne!(pmc[(PMC_CNTRL / 4) as usize] & (1 << 4), 0);
 
-    assert_eq!(psci.handle_smc(0x8400_9999, 0, 0, 0, None), PSCI_RET_NOT_SUPPORTED);
+    assert_eq!(
+        psci.handle_smc(0x8400_9999, 0, 0, 0, None),
+        PSCI_RET_NOT_SUPPORTED
+    );
 
     // Sanity-check resident monitor physical constants
     assert_eq!(RESIDENT_EL3_MONITOR_BASE, 0x8000_0000);
@@ -182,7 +194,10 @@ fn memory_map_reserves_el3_monitor_and_stage1_pool_and_reports_uart_kind() {
     detached_cfg.dsi_base = 0;
     let mut board = Tegra210Board::new(&detached_cfg, detached_aux);
     board.attach_from_dram().unwrap();
-    assert_eq!(board.early_uart(), (0x7000_6000, EarlyUartKind::Ns16550Mmio));
+    assert_eq!(
+        board.early_uart(),
+        (0x7000_6000, EarlyUartKind::Ns16550Mmio)
+    );
 
     let mut aux = detached_aux;
     aux.gicd_base = 0x5004_1000;
@@ -203,14 +218,20 @@ fn memory_map_reserves_el3_monitor_and_stage1_pool_and_reports_uart_kind() {
         );
     }
 
-    // 1. 0x8000_0000..0x8008_0000 must be Reserved (ram-backed, NOT usable)
-    let mon = snap
-        .iter()
-        .find(|r| r.base == 0x8000_0000 && r.len == 0x0008_0000)
-        .expect("missing 0x8000_0000..0x8008_0000 EL3 monitor reservation");
-    assert_eq!(mon.kind, MemoryKind::Reserved);
-    assert!(!mon.is_usable_ram);
-    assert!(mon.is_ram_backed);
+    // The resident EL3 range remains reserved, with a separate recovery mailbox page.
+    for (base, len) in [
+        (0x8000_0000, 0x0001_0000),
+        (0x8001_0000, 0x0000_1000),
+        (0x8001_1000, 0x0006_F000),
+    ] {
+        let region = snap
+            .iter()
+            .find(|r| r.base == base && r.len == len)
+            .expect("missing EL3 or recovery reserved segment");
+        assert_eq!(region.kind, MemoryKind::Reserved);
+        assert!(!region.is_usable_ram);
+        assert!(region.is_ram_backed);
+    }
 
     // 2. 0x8008_0000..0x8800_0000 must be BootloaderReclaimable (NOT usable)
     let stage1 = snap
@@ -229,7 +250,10 @@ fn memory_map_reserves_el3_monitor_and_stage1_pool_and_reports_uart_kind() {
     assert_eq!(fb_reg.base, 0xC000_0000);
     assert_eq!(fb_reg.len, 0x0040_0000);
     assert!(!fb_reg.is_usable_ram);
-    for r in snap.iter().filter(|r| r.kind == MemoryKind::Usable || r.is_usable_ram) {
+    for r in snap
+        .iter()
+        .filter(|r| r.kind == MemoryKind::Usable || r.is_usable_ram)
+    {
         let end = r.base + r.len;
         assert!(end <= 0x8000_0000 || r.base >= 0x8800_0000);
         assert!(end <= fb_reg.base || r.base >= fb_reg.base + fb_reg.len);
@@ -252,7 +276,10 @@ fn memory_map_reserves_el3_monitor_and_stage1_pool_and_reports_uart_kind() {
     attach_cfg.pmic_i2c_base = i2c5_ro.as_mut_ptr() as u64;
     attach_cfg.pmic.enabled = true;
     let mut bad_board = Tegra210Board::new(&attach_cfg, TegraAuxMmio::empty());
-    assert!(bad_board.attach_from_dram().is_err(), "zero MC_EMEM_CFG must be rejected");
+    assert!(
+        bad_board.attach_from_dram().is_err(),
+        "zero MC_EMEM_CFG must be rejected"
+    );
 
     mc_zero[(0x050 / 4) as usize] = 4096; // Valid 4 GiB DRAM established by BPMP Stage-0
     let mut ok_board = Tegra210Board::new(&attach_cfg, TegraAuxMmio::empty());
@@ -261,8 +288,14 @@ fn memory_map_reserves_el3_monitor_and_stage1_pool_and_reports_uart_kind() {
     assert_eq!(rep.dram.mc_writes, 0);
     assert_eq!(rep.dram.emc_writes, 0);
     assert_eq!(rep.pmic.writes_applied, 0);
-    assert!(emc_ro.iter().all(|&w| w == 0xA5A5_A5A5), "EMC must not be written from DRAM");
-    assert!(i2c5_ro.iter().all(|&w| w == 0x5A5A_5A5A), "DRAM PMIC must not be written from DRAM");
+    assert!(
+        emc_ro.iter().all(|&w| w == 0xA5A5_A5A5),
+        "EMC must not be written from DRAM"
+    );
+    assert!(
+        i2c5_ro.iter().all(|&w| w == 0x5A5A_5A5A),
+        "DRAM PMIC must not be written from DRAM"
+    );
 
     // Small/mock DRAM + QEMU virt PL011 detection
     let mut qemu_cfg = BootStageConfig::DEFAULT;
@@ -271,7 +304,10 @@ fn memory_map_reserves_el3_monitor_and_stage1_pool_and_reports_uart_kind() {
     let mut qemu_aux = TegraAuxMmio::empty();
     qemu_aux.uart_base = 0x0900_0000;
     let mut qemu_board = Tegra210Board::new(&qemu_cfg, qemu_aux);
-    assert_eq!(qemu_board.early_uart(), (0x0900_0000, EarlyUartKind::Pl011Mmio));
+    assert_eq!(
+        qemu_board.early_uart(),
+        (0x0900_0000, EarlyUartKind::Pl011Mmio)
+    );
     let qn = qemu_board.memory_map_snapshot(&mut regions).unwrap();
     assert!(qn >= 3);
     for pair in regions[..qn].windows(2) {
@@ -304,7 +340,13 @@ fn tegra_display_runs_tps65132_dcs_lm36922_pwm_and_dc0_in_detached_and_mock_mmio
     // 1. Detached mode: records full TPS65132 + GPIO + DCS + LM36922 + PWM + DC0 sequence
     let mut detached = TegraDisplay::from_config(&cfg);
     let fb = detached
-        .init_from_config(&cfg.display, 0xffff_8000_0000_0000, PixelFormat::Bgr888, &[], &[])
+        .init_from_config(
+            &cfg.display,
+            0xffff_8000_0000_0000,
+            PixelFormat::Bgr888,
+            &[],
+            &[],
+        )
         .unwrap()
         .unwrap();
     assert_eq!(fb.width, 1280);
@@ -340,9 +382,15 @@ fn tegra_display_runs_tps65132_dcs_lm36922_pwm_and_dc0_in_detached_and_mock_mmio
         let mut disp = TegraDisplay::from_config(&mock_cfg)
             .with_i2c1_base(i2c1.as_mut_ptr() as u64)
             .with_gpio_base(gpio.as_mut_ptr() as u64);
-        disp.init_from_config(&mock_cfg.display, 0xffff_8000_0000_0000, PixelFormat::Bgr888, &[], &[])
-            .unwrap()
-            .unwrap();
+        disp.init_from_config(
+            &mock_cfg.display,
+            0xffff_8000_0000_0000,
+            PixelFormat::Bgr888,
+            &[],
+            &[],
+        )
+        .unwrap()
+        .unwrap();
 
         let mt = disp.telemetry();
         assert_eq!(mt.panel_id, expected_panel);
