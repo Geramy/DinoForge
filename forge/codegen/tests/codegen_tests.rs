@@ -490,7 +490,7 @@ fn crtp_emitter_pipeline_accumulates_deduplicated_plan() {
     let manifest = MachineManifest::load(&root.join("forge/profiles/apple-m5-max.toml")).unwrap();
     let plan = EmitterPipeline::build_plan(&manifest, &root);
 
-    assert_eq!(plan.inventory_consts.len(), 20);
+    assert_eq!(plan.inventory_consts.len(), 21);
     assert_eq!(plan.probed_consts.len(), 6);
     assert_eq!(plan.boot_block_type, "drv_nvme::AppleAns2Device<TargetDma>");
     assert!(!plan.extra_methods.is_empty());
@@ -533,6 +533,38 @@ fn emits_static_dvfs_and_storage_clock_gate_methods_on_platform_devices() {
     assert!(qx_lib.contains("fn set_domain_freq_khz(&mut self, domain: u8, target_khz: u32)"));
     assert!(qx_lib.contains("Some(blk) => blk.set_clock_khz(target_khz)"));
     assert!(qx_lib.contains("fn set_storage_clock_gated(&mut self, gated: bool)"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn platform_early_fb_log_setting_gates_gop_console_and_rotation() {
+    let root = repo_root();
+    let tmp = unique_tmp_dir("early_fb_log");
+    let default_user = DefaultUserConfig::new(1000, "admin");
+
+    // 1. Switch 1: early_fb_log = true + rotation_deg = 270 -> rotated landscape early FB console
+    let sw1 = MachineManifest::load(&root.join("forge/profiles/nintendo-switch-1.toml")).unwrap();
+    assert!(sw1.boot.early_fb_log_enabled());
+    assert_eq!(sw1.boot.display.rotation_deg, 270);
+    let sw1_gen = generate_with_user(&sw1, &root, &tmp.join("sw1"), &default_user).unwrap();
+    let sw1_lib = fs::read_to_string(sw1_gen.machine_cfg_dir.join("src/lib.rs")).unwrap();
+    assert!(sw1_lib.contains("pub const HAS_EARLY_FB_LOG: bool = true;"));
+    assert!(sw1_lib.contains("FbRotation::from_degrees(270)"));
+    assert!(sw1_lib.contains("fn set_fb_console_enabled(&mut self, enabled: bool)"));
+    assert!(sw1_lib.contains("gop.write_str(s);"));
+
+    // 2. Explicit platform opt-out: early_fb_log = false strips gop0 and drv-uefi-gop cleanly
+    let mut sw1_off = sw1.clone();
+    sw1_off.boot.early_fb_log = Some(false);
+    assert!(!sw1_off.boot.early_fb_log_enabled());
+    let off_gen = generate_with_user(&sw1_off, &root, &tmp.join("sw1_off"), &default_user).unwrap();
+    let off_lib = fs::read_to_string(off_gen.machine_cfg_dir.join("src/lib.rs")).unwrap();
+    let off_cargo = fs::read_to_string(off_gen.machine_cfg_dir.join("Cargo.toml")).unwrap();
+    assert!(off_lib.contains("pub const HAS_EARLY_FB_LOG: bool = false;"));
+    assert!(!off_lib.contains("pub gop0:"));
+    assert!(!off_lib.contains("fn set_fb_console_enabled"));
+    assert!(!off_cargo.contains("drv-uefi-gop"));
 
     let _ = fs::remove_dir_all(&tmp);
 }

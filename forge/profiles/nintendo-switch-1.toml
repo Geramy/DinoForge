@@ -54,6 +54,7 @@ dma_coherent = true
 protocol = "uefi"
 firmware_table = "devicetree"
 console = ["serial", "gop"]
+early_fb_log = true
 soc_rev = "T210"
 car_base = 0x60006000
 pmc_base = 0x7000E400
@@ -210,6 +211,7 @@ pixel_clock_khz = 78000
 framebuffer_base = 0xC0000000
 backlight_pwm_base = 0x7000A000
 backlight_duty = 180
+rotation_deg = 270
 
 [boot.pmic]
 enabled = true

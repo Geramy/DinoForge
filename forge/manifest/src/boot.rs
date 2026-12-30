@@ -6,6 +6,10 @@ pub struct BootSection {
     pub firmware_table: String,
     #[serde(default)]
     pub console: Vec<String>,
+    /// Platform toggle: mirror early kernel boot logs to the active framebuffer (`gop0`) until
+    /// userspace/compositor handoff. Defaults to `true` when `console` includes `"gop"` or `"fb"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub early_fb_log: Option<bool>,
     #[serde(default)]
     pub soc_rev: String,
     #[serde(default)]
@@ -45,6 +49,17 @@ pub struct BootSection {
 }
 
 pub type BootConfig = BootSection;
+
+impl BootSection {
+    /// Returns whether early kernel boot logging should mirror to the framebuffer console.
+    pub fn early_fb_log_enabled(&self) -> bool {
+        self.early_fb_log.unwrap_or_else(|| {
+            self.console
+                .iter()
+                .any(|c| matches!(c.as_str(), "gop" | "fb" | "framebuffer"))
+        })
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegWriteCfg {
@@ -151,6 +166,10 @@ pub struct BootDisplayCfg {
     pub backlight_pwm_base: u64,
     #[serde(default)]
     pub backlight_duty: u16,
+    /// Clockwise/CCW panel rotation in degrees (`0`, `90`, `180`, `270`). Switch 1 uses `270`
+    /// to render upright `1280x720` landscape text onto its `720x1280` portrait MIPI-DSI panel.
+    #[serde(default)]
+    pub rotation_deg: u16,
 }
 
 impl Default for BootDisplayCfg {
@@ -169,6 +188,7 @@ impl Default for BootDisplayCfg {
             framebuffer_base: 0,
             backlight_pwm_base: 0,
             backlight_duty: 0,
+            rotation_deg: 0,
         }
     }
 }

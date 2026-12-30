@@ -275,6 +275,16 @@ fn write_platform_devices_impl(out: &mut String, plan: &MachineEmitPlan) -> Resu
         writeln!(out, "        {stmt}")?;
     }
     writeln!(out, "        let _ = s;\n    }}")?;
+    if plan.has_fb_console {
+        writeln!(
+            out,
+            "\n    fn set_fb_console_enabled(&mut self, enabled: bool) {{\n\
+             \x20       if let Some(ref mut gop) = self.gop0 {{\n\
+             \x20           gop.hw.set_enabled(enabled);\n\
+             \x20       }}\n\
+             \x20   }}"
+        )?;
+    }
 
     if plan.has_console_read {
         writeln!(out, "\n    fn read_console_byte(&mut self) -> Option<u8> {{\n        self.serial0.hw.try_read_byte()\n    }}")?;

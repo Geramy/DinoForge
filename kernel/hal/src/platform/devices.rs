@@ -31,6 +31,8 @@ pub trait PlatformDevices {
 
     fn init(boot_info: &BootInfo) -> Self;
     fn write_console(&mut self, s: &str);
+    /// Enables or disables early-boot framebuffer console mirroring (disabled on compositor handoff).
+    fn set_fb_console_enabled(&mut self, _enabled: bool) {}
     fn read_console_byte(&mut self) -> Option<u8> {
         None
     }

@@ -184,7 +184,9 @@ pub(super) fn load_and_enter_init_phase<A: Arch, P: PlatformDevices>(
                     );
                 }
                 let _ = super::boot_log::flush_boot_log_mounted::<P>(devices);
+                devices.set_fb_console_enabled(false);
                 let exit_code = unsafe { A::enter_userspace(img.entry_va, img.user_stack_top) };
+                devices.set_fb_console_enabled(true);
                 let (caps_total, reclaimed_total) = {
                     let st = SYSCALL_STATE.lock();
                     (st.caps.count(), st.reclaimed_frames_total)

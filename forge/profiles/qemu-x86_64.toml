@@ -32,6 +32,7 @@ dma_coherent = true
 protocol = "uefi"
 firmware_table = "acpi"
 console = ["serial", "gop"]
+early_fb_log = true
 
 [pcie]
 rebar_sparse_aperture = true

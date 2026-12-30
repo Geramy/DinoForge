@@ -30,21 +30,29 @@ impl DriverEmitter for DisplayCamEmitter {
         let display_leaf = resolve_display_leaf(manifest);
         let camera_leaf = resolve_camera_leaf(manifest);
 
+        let early_fb_log =
+            manifest.boot.early_fb_log_enabled() && (has_gop || display_leaf.is_some());
+        let fb_rot_deg = manifest.boot.display.rotation_deg;
+
         plan.add_inventory_const("HAS_VIRTIO_GPU", has_virtio_gpu);
+        plan.add_inventory_const("HAS_EARLY_FB_LOG", early_fb_log);
         plan.add_inventory_const("HAS_DISPLAY_UNIVERSAL", display_leaf.is_some());
         plan.add_inventory_const("HAS_CAMERA_UNIVERSAL", camera_leaf.is_some());
         plan.add_probed_base_const("DISPLAY_PROBED_BASE", display_leaf.and_then(|(_, b)| b));
         plan.add_probed_base_const("CAMERA_PROBED_BASE", camera_leaf.and_then(|(_, b)| b));
 
-        if has_gop {
+        if early_fb_log {
             plan.add_dep("drv-uefi-gop", repo_root.join("drivers/display/uefi-gop"));
-            plan.init_preludes.push(
-                "let gop0 = boot_info.framebuffer().map(|fb| drv_uefi_gop::new_console(*fb, 0x0010_1820));"
-                    .into(),
-            );
+            plan.init_preludes.push(format!(
+                "let gop0 = boot_info.framebuffer().map(|fb| drv_uefi_gop::new_console_with_config(\
+                 *fb, drv_uefi_gop::GopConsoleConfig {{ bg_rgb: 0x000B_1020, \
+                 rotation: drv_uefi_gop::FbRotation::from_degrees({fb_rot_deg}), \
+                 preserve_existing: false, draw_header: true }}));"
+            ));
             plan.add_field("pub gop0: Option<drv_uefi_gop::GopConsole>,", "gop0,");
             plan.console_write_stmts
                 .push("if let Some(ref mut gop) = self.gop0 { gop.write_str(s); }".into());
+            plan.has_fb_console = true;
         }
 
         if has_virtio_gpu {
