@@ -86,65 +86,21 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         }
     }
 
-    pub const fn slot(&self) -> TegraSdmmcSlot {
-        self.slot
-    }
-
-    pub fn is_mmio_attached(&self) -> bool {
-        self.bus.is_attached()
-    }
-
-    pub const fn is_initialized(&self) -> bool {
-        self.initialized
-    }
-
-    pub const fn is_live_card(&self) -> bool {
-        self.live_card
-    }
-
-    pub const fn backing_kind(&self) -> RootfsBackingKind {
-        self.backing.kind()
-    }
-
-    pub const fn backing(&self) -> &RootfsBacking {
-        &self.backing
-    }
-
-    pub fn bus(&self) -> &B {
-        &self.bus
-    }
-
-    pub fn bus_mut(&mut self) -> &mut B {
-        &mut self.bus
-    }
-
-    pub const fn last_cmd_opcode(&self) -> u8 {
-        self.last_cmd_opcode
-    }
-
-    pub const fn last_cmd_reg(&self) -> u16 {
-        self.last_cmd_reg
-    }
-
-    pub const fn last_arg(&self) -> u32 {
-        self.last_arg
-    }
-
-    pub const fn last_transfer_mode(&self) -> u16 {
-        self.last_transfer_mode
-    }
-
-    pub const fn last_block_count(&self) -> u16 {
-        self.last_block_count
-    }
-
-    pub const fn last_response0(&self) -> u32 {
-        self.last_response0
-    }
-
-    pub const fn commands_issued(&self) -> u64 {
-        self.commands_issued
-    }
+    pub const fn slot(&self) -> TegraSdmmcSlot { self.slot }
+    pub fn is_mmio_attached(&self) -> bool { self.bus.is_attached() }
+    pub const fn is_initialized(&self) -> bool { self.initialized }
+    pub const fn is_live_card(&self) -> bool { self.live_card }
+    pub const fn backing_kind(&self) -> RootfsBackingKind { self.backing.kind() }
+    pub const fn backing(&self) -> &RootfsBacking { &self.backing }
+    pub fn bus(&self) -> &B { &self.bus }
+    pub fn bus_mut(&mut self) -> &mut B { &mut self.bus }
+    pub const fn last_cmd_opcode(&self) -> u8 { self.last_cmd_opcode }
+    pub const fn last_cmd_reg(&self) -> u16 { self.last_cmd_reg }
+    pub const fn last_arg(&self) -> u32 { self.last_arg }
+    pub const fn last_transfer_mode(&self) -> u16 { self.last_transfer_mode }
+    pub const fn last_block_count(&self) -> u16 { self.last_block_count }
+    pub const fn last_response0(&self) -> u32 { self.last_response0 }
+    pub const fn commands_issued(&self) -> u64 { self.commands_issued }
 
     /// Configures a physically contiguous DMA bounce buffer `(phys, virt)` for live SDMA transfers.
     pub fn set_dma_buffer(&mut self, phys: u64, virt: u64) {
@@ -183,6 +139,19 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         let resolved = resolve_rootfs_backing(total, |phys_lba, out| {
             self.read_raw_blocks_live(phys_lba, 1, out)
         });
+        if resolved.kind() == RootfsBackingKind::DetachedRam && self.sdhc {
+            // Reused Stage-0/Stage-1 controller may hold a <= 2 GiB SDSC (byte-addressed) card;
+            // retry partition/FAT32 resolution with byte addressing (`sdhc = false`).
+            self.sdhc = false;
+            let sdsc_resolved = resolve_rootfs_backing(total, |phys_lba, out| {
+                self.read_raw_blocks_live(phys_lba, 1, out)
+            });
+            if sdsc_resolved.kind() != RootfsBackingKind::DetachedRam {
+                self.backing = sdsc_resolved;
+                return self.backing.kind();
+            }
+            self.sdhc = true;
+        }
         self.backing = resolved;
         self.backing.kind()
     }
