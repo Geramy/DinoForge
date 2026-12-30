@@ -116,6 +116,17 @@ fn second_deadline_starts_at_stage1_progress_and_handles_timer_wrap() {
 }
 
 #[test]
+fn committed_handoff_survives_a_missed_online_poll() {
+    let mut monitor = supervisor(0);
+    let handoff = frame(2, BootPhase::KernelHandoff, FailureReason::None);
+    assert_eq!(
+        monitor.observe(Some(&handoff), 10, false),
+        RecoveryAction::KernelHandoff
+    );
+    assert_eq!(monitor.observe(None, 1000, false), RecoveryAction::Continue);
+}
+
+#[test]
 fn malformed_state_and_unbounded_deadline_are_rejected() {
     assert!(RecoverySupervisor::new(0, 0, 100, 100).is_none());
     assert!(RecoverySupervisor::new(1, 0, 0, 100).is_none());

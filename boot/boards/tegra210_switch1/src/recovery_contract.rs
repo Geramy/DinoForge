@@ -215,6 +215,15 @@ impl RecoverySupervisor {
                     self.phase = MonitorPhase::WaitingForKernel;
                     return RecoveryAction::Continue;
                 }
+                // Stage-1 can publish both states between two BPMP polls. Its online frame
+                // is sequence 1, so a later committed handoff is sufficient progress.
+                (MonitorPhase::WaitingForStage1, BootPhase::KernelHandoff)
+                    if frame.sequence >= 2 =>
+                {
+                    self.last_sequence = frame.sequence;
+                    self.phase = MonitorPhase::Completed;
+                    return RecoveryAction::KernelHandoff;
+                }
                 (MonitorPhase::WaitingForKernel, BootPhase::KernelHandoff) => {
                     self.last_sequence = frame.sequence;
                     self.phase = MonitorPhase::Completed;
