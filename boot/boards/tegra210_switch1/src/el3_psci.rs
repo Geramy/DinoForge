@@ -28,7 +28,6 @@ pub const PSCI_RET_ALREADY_ON: i64 = -4;
 
 pub const TEGRA210_CNTFRQ_HZ: u64 = 19_200_000;
 pub const TEGRA210_CORES: usize = 4;
-
 /// Decodes a Tegra210 PSCI target encoded from MPIDR affinity fields.
 pub const fn psci_core_id(target_affinity: u64) -> Option<usize> {
     let core = (target_affinity & 0xff) as usize;
