@@ -57,6 +57,7 @@ pub struct SwitchJoyConRailHw {
     buttons: u32,
     lstick_x: u16,
     lstick_y: u16,
+    lstick_cal: StickCalibrator,
     rstick_x: u16,
     rstick_y: u16,
     cursor_x: u32,
@@ -86,6 +87,7 @@ impl SwitchJoyConRailHw {
             buttons: 0,
             lstick_x: 2048,
             lstick_y: 2048,
+            lstick_cal: StickCalibrator::new(),
             rstick_x: 2048,
             rstick_y: 2048,
             cursor_x: screen_w / 2,
@@ -133,6 +135,16 @@ impl SwitchJoyConRailHw {
         self.buttons
     }
 
+    pub const fn left_stick_center(&self) -> (u16, u16) {
+        (self.lstick_cal.cx, self.lstick_cal.cy)
+    }
+
+    fn reset_left_calibration(&mut self) {
+        self.lstick_x = 2048;
+        self.lstick_y = 2048;
+        self.lstick_cal.reset();
+    }
+
     fn push_ev(&mut self, ev: InputEventAbi) {
         if self.ev_len == self.ev_queue.len() {
             self.ev_head = (self.ev_head + 1) % self.ev_queue.len();
@@ -177,8 +189,12 @@ impl SwitchJoyConRailHw {
     }
 
     /// Parses a wired Joy-Con reply frame (`[0x19, 0x81, 0x03, ...]`) and queues `InputEventAbi`s.
-    pub fn process_wired_reply(&mut self, is_left: bool, pkt: &[u8], now_us: u32) {
-        if pkt.len() < 12 || pkt[0..3] != JC_RCV_MAGIC {
+    pub fn process_wired_reply(&mut self, is_left: bool, raw_pkt: &[u8], now_us: u32) {
+        let Some(start) = raw_pkt.windows(3).position(|w| w == JC_RCV_MAGIC) else {
+            return;
+        };
+        let pkt = &raw_pkt[start..];
+        if pkt.len() < 12 {
             return;
         }
         let (cmd, subcmd, status) = (pkt[5], pkt[6], pkt[9]);
@@ -202,9 +218,7 @@ impl SwitchJoyConRailHw {
             },
             JC_WIRED_HID | JC_HORI_INPUT_CMD => {
                 if payload.len() >= 12
-                    && (payload[0] == JC_HID_INPUT_RPT
-                        || payload[0] == JC_HID_SUBCMD_RPT
-                        || payload[0] == 0x00)
+                    && (payload[0] == JC_HID_INPUT_RPT || payload[0] == JC_HID_SUBCMD_RPT)
                 {
                     let b_raw = (payload[3] as u32)
                         | ((payload[4] as u32) << 8)
@@ -222,10 +236,16 @@ impl SwitchJoyConRailHw {
 
     fn apply_hid_state(&mut self, is_left: bool, raw_btns: u32, lx: u16, ly: u16, rx: u16, ry: u16) {
         let prev = self.buttons;
+        let (mut dx, mut dy) = (0i32, 0i32);
         if is_left {
             self.buttons = (self.buttons & !BTN_MASK_L) | (raw_btns & BTN_MASK_L);
-            self.lstick_x = lx;
-            self.lstick_y = ly;
+            if !(lx == 0 && ly == 0) && !(lx == 4095 && ly == 4095) {
+                self.lstick_x = lx;
+                self.lstick_y = ly;
+            }
+            let (sx, sy) = self.lstick_cal.update(lx, ly);
+            dx += sx;
+            dy += sy;
         } else {
             self.buttons = (self.buttons & !BTN_MASK_R) | (raw_btns & BTN_MASK_R);
             self.rstick_x = rx;
@@ -234,11 +254,7 @@ impl SwitchJoyConRailHw {
         let now = self.buttons;
         let changed = prev ^ now;
 
-        let (mut dx, mut dy) = (0i32, 0i32);
         if is_left {
-            let (sx, sy) = (self.lstick_x as i32 - 2048, 2048 - self.lstick_y as i32);
-            if sx.abs() > 260 { dx += sx / 72; }
-            if sy.abs() > 260 { dy += sy / 72; }
             if (now & BTN_LEFT) != 0 { dx -= 14; }
             if (now & BTN_RIGHT) != 0 { dx += 14; }
             if (now & BTN_UP) != 0 { dy -= 14; }
@@ -283,6 +299,9 @@ impl SwitchJoyConRailHw {
             let slot = if is_left { &mut self.left } else { &mut self.right };
             slot.state = RailState::Start;
             self.buttons &= if is_left { !BTN_MASK_L } else { !BTN_MASK_R };
+            if is_left {
+                self.reset_left_calibration();
+            }
             return;
         }
 
@@ -294,7 +313,12 @@ impl SwitchJoyConRailHw {
 
         let ch = if is_left { self.left } else { self.right };
         if ch.state == RailState::Connected && now_us.wrapping_sub(ch.last_rx_us) > CONN_TIMEOUT_US {
-            if is_left { self.left.state = RailState::Start; } else { self.right.state = RailState::Start; }
+            if is_left {
+                self.left.state = RailState::Start;
+                self.reset_left_calibration();
+            } else {
+                self.right.state = RailState::Start;
+            }
         }
 
         let state = if is_left { self.left.state } else { self.right.state };

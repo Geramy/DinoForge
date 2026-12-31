@@ -44,12 +44,13 @@ pub(crate) fn handle_perm_manage<P: PlatformDevices>(a0: u64, _a1: u64) -> isize
     let deny_line = format!("!deny:{}", grant_line);
 
     let caller_pid = current_caller_pid_registered();
-    let mut st = SYSCALL_STATE.lock();
-    if !st.sandbox_for(caller_pid).check_perm_decide_allowed() {
-        return Errno::Perm as isize;
-    }
-
-    let dev_ptr = st.devices_ptr;
+    let dev_ptr = {
+        let st = SYSCALL_STATE.lock();
+        if !st.sandbox_for(caller_pid).check_perm_decide_allowed() {
+            return Errno::Perm as isize;
+        }
+        st.devices_ptr
+    };
     if dev_ptr != 0 {
         if fs_is_mounted() {
             let db = read_grants_db_io::<P>(dev_ptr);
@@ -105,6 +106,8 @@ pub(crate) fn handle_perm_manage<P: PlatformDevices>(a0: u64, _a1: u64) -> isize
         crate::sysconfig_rt::record_approved_sysconfig_generation(app_id, abi.arg0);
     }
 
+    let mut st = SYSCALL_STATE.lock();
+
     let active_matches = {
         let len = st.active_app_id_len.min(24);
         core::str::from_utf8(&st.active_app_id[..len]).ok() == Some(app_id)
@@ -146,11 +149,13 @@ pub(crate) fn handle_perm_list_grants<P: PlatformDevices>(a0: u64, a1: u64) -> i
         return Errno::Inval as isize;
     }
     let caller_pid = current_caller_pid_registered();
-    let st = SYSCALL_STATE.lock();
-    if !st.sandbox_for(caller_pid).check_perm_decide_allowed() {
-        return Errno::Perm as isize;
-    }
-    let dev_ptr = st.devices_ptr;
+    let dev_ptr = {
+        let st = SYSCALL_STATE.lock();
+        if !st.sandbox_for(caller_pid).check_perm_decide_allowed() {
+            return Errno::Perm as isize;
+        }
+        st.devices_ptr
+    };
     if dev_ptr == 0 || !fs_is_mounted() {
         return 0;
     }

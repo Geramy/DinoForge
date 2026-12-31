@@ -1181,39 +1181,49 @@ fn tegra_sdmmc_uhs_dynamic_freq_scaling_reuses_cached_tap_without_retuning() {
     assert!(dev.hw.is_vdd_180());
     assert_eq!(dev.hw.tuned_tap(), 0x2A);
 
-    // Step down: SDR104 (204 MHz) -> SDR50 (102 MHz) -> SDR25 (50 MHz) -> SDR12 (25 MHz)
+    // Step down: 204 MHz -> 102 MHz -> 50 MHz -> 25 MHz using pure IRQ-safe SDHCI dividers
+    // (preserving boot-negotiated 1.8V UHS-I SDR104 + TUNED_CLK with zero runtime CMD6/CMD19!).
     assert_eq!(dev.set_clock_khz(102_000).unwrap(), 102_000);
     assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::UhsSdr50);
+    assert_eq!((dev.hw.bus().clk_ctrl >> 8) & 0xFF, 1);
     assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_VDD_180, 0);
-    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR50);
+    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR104);
     assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_TUNED_CLK, 0);
 
     assert_eq!(dev.set_clock_khz(50_000).unwrap(), 50_000);
     assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::HighSpeed50);
+    assert_eq!((dev.hw.bus().clk_ctrl >> 8) & 0xFF, 3);
     assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_VDD_180, 0);
-    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR25);
-    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_TUNED_CLK, 0);
+    assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_TUNED_CLK, 0);
 
     assert_eq!(dev.set_clock_khz(25_000).unwrap(), 25_000);
     assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::DefaultSpeed25);
+    assert_eq!((dev.hw.bus().clk_ctrl >> 8) & 0xFF, 5);
     assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_VDD_180, 0);
-    assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR12);
+    assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_TUNED_CLK, 0);
+
+    // Non-blocking busy guard: if DAT_INHIBIT is set (e.g. timer IRQ during active transfer),
+    // set_clock_khz skips safely without resetting CMD/DAT or blocking.
+    dev.hw.bus_mut().present_state |= SDHCI_PRESENT_DAT_INHIBIT;
+    assert_eq!(dev.set_clock_khz(204_000).unwrap(), 25_000);
+    dev.hw.bus_mut().present_state &= !SDHCI_PRESENT_DAT_INHIBIT;
 
     // Corrupt vendor tap while at 25 MHz to prove stepping back up restores cached 0x2A!
     dev.hw.bus_mut().ven_clk_ctrl = 0;
 
-    // Step straight back up to SDR104 (204 MHz): MUST reuse cached tap 0x2A with ZERO CMD19!
+    // Step straight back up to 204 MHz: restores div=0 + cached tap 0x2A with ZERO CMD6/CMD19!
     assert_eq!(dev.set_clock_khz(204_000).unwrap(), 204_000);
     assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::UhsSdr104);
     assert_eq!(dev.current_clock_khz(), 204_000);
+    assert_eq!((dev.hw.bus().clk_ctrl >> 8) & 0xFF, 0);
     assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_VDD_180, 0);
     assert_eq!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_UHS_MASK, SDHCI_CTRL2_UHS_SDR104);
     assert_ne!(dev.hw.bus().host_ctrl2 & SDHCI_CTRL2_TUNED_CLK, 0);
     assert_eq!(((dev.hw.bus().ven_clk_ctrl >> 16) & 0xFF) as u8, 0x2A);
     assert_eq!(dev.hw.bus().cmd19_count, 0, "must reuse cached tap without re-running CMD19");
-    assert_eq!(
-        dev.hw.bus().cmd6_switch_calls,
-        vec![0x80FF_FFF2, 0x80FF_FFF1, 0x80FF_FFF0, 0x80FF_FFF3]
+    assert!(
+        dev.hw.bus().cmd6_switch_calls.is_empty(),
+        "IRQ-safe DFS must never issue runtime CMD6 bus commands"
     );
 }
 
@@ -1227,8 +1237,10 @@ fn tegra_sdmmc_3v3_caps_and_idle_sdclk_gating_with_auto_ungate_on_io() {
     assert_eq!(dev_hs.current_clock_khz(), 50_000);
     assert_eq!(dev_hs.set_clock_khz(204_000).unwrap(), 50_000);
     assert_eq!(dev_hs.set_clock_khz(25_000).unwrap(), 25_000);
-    assert_eq!(dev_hs.hw.bus().host_ctrl & SDHCI_HOST_HIGH_SPEED, 0);
+    assert_eq!((dev_hs.hw.bus().clk_ctrl >> 8) & 0xFF, 1);
+    assert_ne!(dev_hs.hw.bus().host_ctrl & SDHCI_HOST_HIGH_SPEED, 0);
     assert_eq!(dev_hs.set_clock_khz(50_000).unwrap(), 50_000);
+    assert_eq!((dev_hs.hw.bus().clk_ctrl >> 8) & 0xFF, 0);
     assert_ne!(dev_hs.hw.bus().host_ctrl & SDHCI_HOST_HIGH_SPEED, 0);
 
     // 2. 3.3V Default-Speed-only card (CMD6 HS rejected at boot) stays capped at 25 MHz

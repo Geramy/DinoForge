@@ -543,3 +543,57 @@ fn switch1_joycon_wired_handshake_and_hid_report_translation() {
     assert_eq!(move_ev.kind, 4);
     assert!(move_ev.a > 640);
 }
+
+#[test]
+fn switch1_joycon_stick_auto_calibrates_off_center_and_blocks_upward_drift() {
+    let mut jc = SwitchJoyConRailHw::new(None, None, TegraRailAuxMmio::default(), 1280, 720);
+
+    let make_left_hid = |rpt_id: u8, lx: u16, ly: u16| -> [u8; 24] {
+        let mut p = [0u8; 24];
+        p[0..3].copy_from_slice(&[0x19, 0x81, 0x03]);
+        p[5] = 0x92;
+        p[12] = rpt_id;
+        let enc = encode_stick_12bit(lx, ly);
+        p[18..21].copy_from_slice(&enc);
+        p
+    };
+
+    // 1. Bogus report ID 0x00 and all-zero / all-0xFFF uninitialized stick samples must NOT move cursor
+    jc.process_wired_reply(true, &make_left_hid(0x00, 0, 0), 1_000);
+    jc.process_wired_reply(true, &make_left_hid(0x30, 0, 0), 2_000);
+    jc.process_wired_reply(true, &make_left_hid(0x30, 4095, 4095), 3_000);
+    assert!(jc.poll_input_event(10_000_000).is_none());
+
+    // 2. Real Switch 1 Left Joy-Con resting off-center at (1980, 2460) (+412 Y above 2048 -> previously drifted UP!)
+    for i in 0..8u32 {
+        let pkt = make_left_hid(0x30, 1980 + (i % 2) as u16 * 8, 2460 - (i % 2) as u16 * 8);
+        jc.process_wired_reply(true, &pkt, 10_000 + i * 15_000);
+    }
+    assert!(
+        jc.poll_input_event(20_000_000).is_none(),
+        "off-center resting Joy-Con stick must capture neutral baseline and emit zero drift"
+    );
+    let (cx, cy) = jc.left_stick_center();
+    assert!((1976..=1992).contains(&cx));
+    assert!((2452..=2468).contains(&cy));
+
+    // 3. Small upward potentiometer wobble (+220 above resting center) stays inside 320 radial deadzone -> 0 drift
+    jc.process_wired_reply(true, &make_left_hid(0x30, cx, cy + 220), 200_000);
+    assert!(jc.poll_input_event(40_000_000).is_none());
+
+    // 4. Leading stray UART byte + intentional upward deflection (+900 above center) moves cursor UP cleanly
+    let mut stray_up = [0u8; 26];
+    stray_up[0] = 0xFF;
+    stray_up[1] = 0x00;
+    stray_up[2..].copy_from_slice(&make_left_hid(0x30, cx, cy + 900));
+    jc.process_wired_reply(true, &stray_up, 220_000);
+    let up_ev = jc.poll_input_event(60_000_000).expect("intentional UP stick moves cursor up");
+    assert_eq!(up_ev.kind, 4);
+    assert!(up_ev.b < 360, "expected cursor_y < 360 on UP stick, got {}", up_ev.b);
+
+    // 5. Intentional downward deflection (-900 below center) moves cursor DOWN cleanly
+    jc.process_wired_reply(true, &make_left_hid(0x30, cx, cy - 900), 240_000);
+    let down_ev = jc.poll_input_event(80_000_000).expect("intentional DOWN stick moves cursor down");
+    assert_eq!(down_ev.kind, 4);
+    assert!(down_ev.b > up_ev.b, "expected cursor_y to increase on DOWN stick");
+}

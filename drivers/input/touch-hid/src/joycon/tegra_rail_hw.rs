@@ -298,3 +298,98 @@ impl TegraRailAuxMmio {
         n
     }
 }
+
+const STICK_CAL_SAMPLES: u8 = 4;
+const STICK_CAL_MIN: u16 = 800;
+const STICK_CAL_MAX: u16 = 3300;
+const STICK_CAL_JITTER: i32 = 96;
+const STICK_DEADZONE: i32 = 320;
+
+#[inline]
+fn isqrt_u64(n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = n >> ((63 - n.leading_zeros()) / 2);
+    for _ in 0..8 {
+        let next = (x + n / x) >> 1;
+        if next >= x {
+            return x;
+        }
+        x = next;
+    }
+    x
+}
+
+/// Self-calibrating 12-bit analog stick neutral tracker with 360-degree radial deadzone.
+#[derive(Clone, Copy)]
+pub(crate) struct StickCalibrator {
+    pub(crate) cx: u16,
+    pub(crate) cy: u16,
+    done: bool,
+    samples: u8,
+    sum_x: u32,
+    sum_y: u32,
+    prev_x: u16,
+    prev_y: u16,
+}
+
+impl StickCalibrator {
+    pub(crate) const fn new() -> Self {
+        Self {
+            cx: 2048,
+            cy: 2048,
+            done: false,
+            samples: 0,
+            sum_x: 0,
+            sum_y: 0,
+            prev_x: 2048,
+            prev_y: 2048,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    pub(crate) fn update(&mut self, lx: u16, ly: u16) -> (i32, i32) {
+        if (lx == 0 && ly == 0) || (lx == 4095 && ly == 4095) {
+            return (0, 0);
+        }
+        if !self.done {
+            if (STICK_CAL_MIN..=STICK_CAL_MAX).contains(&lx)
+                && (STICK_CAL_MIN..=STICK_CAL_MAX).contains(&ly)
+            {
+                let stable = self.samples == 0
+                    || ((lx as i32 - self.prev_x as i32).abs() <= STICK_CAL_JITTER
+                        && (ly as i32 - self.prev_y as i32).abs() <= STICK_CAL_JITTER);
+                if stable {
+                    self.sum_x += lx as u32;
+                    self.sum_y += ly as u32;
+                    self.samples += 1;
+                } else {
+                    self.sum_x = lx as u32;
+                    self.sum_y = ly as u32;
+                    self.samples = 1;
+                }
+                self.prev_x = lx;
+                self.prev_y = ly;
+                if self.samples >= STICK_CAL_SAMPLES {
+                    self.cx = (self.sum_x / STICK_CAL_SAMPLES as u32) as u16;
+                    self.cy = (self.sum_y / STICK_CAL_SAMPLES as u32) as u16;
+                    self.done = true;
+                }
+            }
+            return (0, 0);
+        }
+        let sx = lx as i32 - self.cx as i32;
+        let sy = self.cy as i32 - ly as i32;
+        let dist_sq = (sx as i64 * sx as i64 + sy as i64 * sy as i64) as u64;
+        if dist_sq <= (STICK_DEADZONE as u64) * (STICK_DEADZONE as u64) {
+            return (0, 0);
+        }
+        let dist = isqrt_u64(dist_sq).max(1) as i32;
+        let excess = dist - STICK_DEADZONE;
+        ((sx * excess) / (dist * 68), (sy * excess) / (dist * 68))
+    }
+}

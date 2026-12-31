@@ -1,11 +1,9 @@
 //! Tegra210 SDMMC1 Dynamic Frequency Scaling (DFS) and Idle `SDCLK` Clock Gating.
 //!
-//! - 1.8V UHS-I cards stay at `1.8V` (`SDHCI_CTRL2_VDD_180`) and step dynamically across
-//!   `SDR104 (204 MHz) <-> SDR50 (102 MHz) <-> SDR25 (50 MHz) <-> SDR12 (25 MHz)` via SD `CMD6`,
-//!   `SDHCI_HOST_CTRL2`, and SDHCI clock dividers, reusing the boot-cached `tuning.tuned_tap`
-//!   when stepping back up to `SDR50`/`SDR104` without re-running 128-tap `CMD19` tuning.
-//! - Non-UHS `3.3V` cards step `HS (50 MHz) <-> DS (25 MHz)`, strictly capped by the maximum speed
-//!   mode negotiated at boot.
+//! - Uses IRQ-safe `SDHCI_CLK_CTRL` divider scaling (`204 <-> 102 <-> 50 <-> 25 MHz` for 1.8V
+//!   UHS-I cards; `50 <-> 25 MHz` for 3.3V High-Speed cards) strictly bounded by the boot-negotiated
+//!   maximum speed mode, preserving the trained UHS-I / HS signaling mode, `SDHCI_CTRL2_TUNED_CLK`,
+//!   and boot-cached `tuning.tuned_tap` with ZERO runtime `CMD6` / `CMD19` bus commands.
 //! - `set_clock_gated(true)` clears `SDHCI_CLK_CARD_EN` (`1 << 2`) only when `CMD`/`DAT` lines are
 //!   idle; `set_clock_gated(false)` (and every read/write automatically) re-enables `SDCLK` and
 //!   waits for `SDHCI_CLK_INT_STABLE`.
@@ -53,22 +51,6 @@ impl SdmmcSpeedMode {
     #[inline]
     pub const fn rank(self) -> u8 {
         self as u8
-    }
-
-    /// SD `CMD6` Group 1 Access Mode function selector (`0=DS/SDR12, 1=HS/SDR25, 2=SDR50, 3=SDR104`).
-    #[inline]
-    const fn cmd6_group1_fn(self) -> u32 {
-        self as u32
-    }
-
-    #[inline]
-    const fn uhs_ctrl2_bits(self) -> u16 {
-        match self {
-            Self::DefaultSpeed25 => SDHCI_CTRL2_UHS_SDR12,
-            Self::HighSpeed50 => SDHCI_CTRL2_UHS_SDR25,
-            Self::UhsSdr50 => SDHCI_CTRL2_UHS_SDR50,
-            Self::UhsSdr104 => SDHCI_CTRL2_UHS_SDR104,
-        }
     }
 
     /// SDHCI 8-bit clock divider relative to the boot-inherited `base` source clock frequency.
@@ -192,44 +174,30 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             return Ok(self.clock.current_khz);
         }
 
-        let func = desired.cmd6_group1_fn();
-        let cmd6_arg = 0x80FF_FFF0u32 | func;
-        let Ok(switched) = self.exec_cmd6_switch(cmd6_arg) else {
-            return Ok(self.clock.current_khz);
-        };
-        if ((switched[16] & 0x0F) as u32) != func {
+        // Non-blocking line-idle guard: never stall or issue SDHCI resets when called from a
+        // timer-IRQ DVFS tick while a data transfer is active.
+        let present = self.bus.read32(SDHCI_PRESENT_STATE);
+        if (present & (SDHCI_PRESENT_CMD_INHIBIT | SDHCI_PRESENT_DAT_INHIBIT)) != 0 {
             return Ok(self.clock.current_khz);
         }
 
-        self.wait_inhibit_clear(SDHCI_PRESENT_CMD_INHIBIT | SDHCI_PRESENT_DAT_INHIBIT)?;
-
+        // Pure IRQ-safe SDHCI clock-divider scaling: SD cards in UHS-I (SDR104/SDR50) or HS50
+        // operate cleanly at any divided SDCLK <= max_mode without sending runtime CMD6 or
+        // tearing down the hardware-tuned sampling tap / UHS mode bits in SDHCI_HOST_CTRL2.
         let cur_clk = self.bus.read16(SDHCI_CLK_CTRL);
         self.bus
             .write16(SDHCI_CLK_CTRL, cur_clk & !SDHCI_CLK_CARD_EN);
         fence(Ordering::SeqCst);
 
-        if self.clock.vdd_180 {
-            let mut ctrl2 = self.bus.read16(SDHCI_HOST_CTRL2);
-            ctrl2 = (ctrl2 & !(SDHCI_CTRL2_UHS_MASK | SDHCI_CTRL2_TUNED_CLK))
-                | SDHCI_CTRL2_VDD_180
-                | desired.uhs_ctrl2_bits();
-            let needs_tap = matches!(desired, SdmmcSpeedMode::UhsSdr50 | SdmmcSpeedMode::UhsSdr104);
-            if needs_tap && self.tuning.tuning_passed {
-                self.restore_cached_vendor_tap(self.tuning.tuned_tap);
-                ctrl2 |= SDHCI_CTRL2_TUNED_CLK;
-            }
-            self.bus.write16(SDHCI_HOST_CTRL2, ctrl2);
-        } else {
-            let host_ctrl = self.read_host_ctrl();
-            let updated = if desired == SdmmcSpeedMode::HighSpeed50 {
-                host_ctrl | SDHCI_HOST_HIGH_SPEED
-            } else {
-                host_ctrl & !SDHCI_HOST_HIGH_SPEED
-            };
-            self.bus.write8(SDHCI_HOST_CTRL, updated);
+        if self.clock.vdd_180
+            && matches!(desired, SdmmcSpeedMode::UhsSdr50 | SdmmcSpeedMode::UhsSdr104)
+            && self.tuning.tuning_passed
+        {
+            self.restore_cached_vendor_tap(self.tuning.tuned_tap);
         }
 
-        let div_clk = ((desired.sdhci_div_from_base(self.clock.max_mode) & 0xFF) << 8) | SDHCI_CLK_INT_EN;
+        let div_clk =
+            ((desired.sdhci_div_from_base(self.clock.max_mode) & 0xFF) << 8) | SDHCI_CLK_INT_EN;
         self.bus.write16(SDHCI_CLK_CTRL, div_clk);
         self.wait_clk_int_stable();
         self.bus
