@@ -91,14 +91,8 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         let host_ctrl = self.read_host_ctrl();
         let ctrl2 = self.bus.read16(SDHCI_HOST_CTRL2);
         let tap = self.read_vendor_tap();
-        let tun0 = self.bus.read32(TEGRA_SDMMC_VENDOR_TUNING_CTRL0);
         let vdd_180 = (ctrl2 & SDHCI_CTRL2_VDD_180) != 0;
-        // On physical Tegra210 silicon, Stage-1 tuning latches the active sampling tap in
-        // `VENDOR_CLOCK_CNTRL[23:16]` / `VENTUNCTL0.TAP_HW_UPDATED` while `HC2.TUNED_CLK`
-        // (bit 7) can read back 0 (`hc2 = 0x000b`). Recognize Tegra vendor tap state as tuned
-        // so the kernel never re-runs destructive CMD19 tuning on an already-working UHS-I link.
-        let tegra_vendor_tuned = (tun0 & TEGRA_SDMMC_TUNING_TAP_HW_UPDATED) != 0 || tap != 0;
-        let tuned_clk = (ctrl2 & SDHCI_CTRL2_TUNED_CLK) != 0 || tegra_vendor_tuned;
+        let tuned_clk = (ctrl2 & SDHCI_CTRL2_TUNED_CLK) != 0;
         let hispd = (host_ctrl & SDHCI_HOST_HIGH_SPEED) != 0;
 
         let mode = if vdd_180 {
@@ -364,12 +358,8 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
     fn poll_int_bits(&mut self, bits: u32, limit: u32) -> Result<u32, HalError> {
         for _ in 0..limit {
             let st = self.bus.read32(SDHCI_INT_STATUS);
-            if (st & SDHCI_INT_ERR_MASK) != 0 {
-                return Err(HalError::Unsupported);
-            }
-            if (st & bits) != 0 {
-                return Ok(st);
-            }
+            if (st & SDHCI_INT_ERR_MASK) != 0 { return Err(HalError::Unsupported); }
+            if (st & bits) != 0 { return Ok(st); }
         }
         Err(HalError::Unsupported)
     }
@@ -377,18 +367,30 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
     fn pulse_cmd_dat_reset(&mut self) {
         self.bus.write8(SDHCI_SW_RESET, SDHCI_RESET_CMD | SDHCI_RESET_DAT);
         for _ in 0..1_000 {
-            if (self.bus.read8(SDHCI_SW_RESET) & (SDHCI_RESET_CMD | SDHCI_RESET_DAT)) == 0 {
-                break;
-            }
+            if (self.bus.read8(SDHCI_SW_RESET) & (SDHCI_RESET_CMD | SDHCI_RESET_DAT)) == 0 { break; }
         }
     }
 
     fn recover_tuning_lines(&mut self) {
         let stale = self.bus.read32(SDHCI_INT_STATUS);
-        if stale != 0 {
-            self.bus.write32(SDHCI_INT_STATUS, stale);
-        }
+        if stale != 0 { self.bus.write32(SDHCI_INT_STATUS, stale); }
         self.pulse_cmd_dat_reset();
         self.bus.write16(SDHCI_BLK_SIZE, SDMMC_SECTOR_SIZE as u16);
+    }
+
+    /// Steps up the SDHCI internal `SDCLK` divider (halving/quartering card clock without
+    /// touching CAR) to recover from untuned SDR104 or marginal CMD/DAT timing.
+    pub(super) fn step_down_sdclk_divider(&mut self, min_div: u8, force_step: bool) -> bool {
+        if !self.bus.is_attached() { return false; }
+        let clk = self.bus.read16(SDHCI_CLK_CTRL);
+        let cur_div = ((clk >> 8) & 0xFF) as u8;
+        let next_div = if cur_div < min_div { min_div } else if force_step && cur_div < 4 { (cur_div * 2).min(4) } else { return false };
+        self.bus.write16(SDHCI_CLK_CTRL, (clk & 0x00FF) & !SDHCI_CLK_CARD_EN);
+        self.bus.write16(SDHCI_CLK_CTRL, ((next_div as u16) << 8) | SDHCI_CLK_INT_EN);
+        for _ in 0..10_000 { if (self.bus.read16(SDHCI_CLK_CTRL) & SDHCI_CLK_INT_STABLE) != 0 { break; } }
+        self.bus.write16(SDHCI_CLK_CTRL, ((next_div as u16) << 8) | SDHCI_CLK_INT_EN | SDHCI_CLK_CARD_EN);
+        self.diag.init_clk = self.bus.read16(SDHCI_CLK_CTRL);
+        fence(Ordering::SeqCst);
+        true
     }
 }

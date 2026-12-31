@@ -154,7 +154,7 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
         if let Some(blk) = devices.boot_block_mut() {
             blk_sectors = blk.sector_count();
             blk_diag = blk.diag_bits();
-            let init_res = match DinoFs::mount(blk) {
+            let init_res = match DinoFs::mount(blk).or_else(|_| DinoFs::mount(blk)) {
                 Ok(existing) => Ok((existing, true)),
                 Err(e) => {
                     mount_err = Some(e);

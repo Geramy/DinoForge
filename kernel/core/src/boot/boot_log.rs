@@ -173,6 +173,7 @@ pub(super) fn flush_boot_log_mounted<P: PlatformDevices>(
 ) -> (BootLogStats, bool, bool, u64) {
     let mut snap = vec![0u8; KERNEL_BOOT_LOG_CAPACITY];
     let (len, stats) = hal_boot_log::snapshot(&mut snap);
+    let mut fs_mounted = false;
     let (mut fs_ok, mut fat32_ok, mut diag) = (false, false, 0u64);
     let mut blk_detail = [0u8; 256];
     let mut blk_detail_len = 0usize;
@@ -182,6 +183,7 @@ pub(super) fn flush_boot_log_mounted<P: PlatformDevices>(
             diag = blk.diag_bits();
             if len > 0 {
                 if let Some(fs) = fs_opt {
+                    fs_mounted = true;
                     ensure_var_log_dirs(fs, blk);
                     fs_ok = fs.write_file(blk, DINOFS_BOOT_LOG_PATH, &snap[..len], 0).is_ok();
                 }
@@ -193,8 +195,8 @@ pub(super) fn flush_boot_log_mounted<P: PlatformDevices>(
     let mut w = BootDiagWriter;
     let _ = writeln!(
         w,
-        "[bootdiag] bootlog bytes={} early={} kern={} fs={} fat32_mirror={} diag=0x{:x}",
-        stats.total_bytes, stats.early_bytes, stats.kernel_bytes, fs_ok, fat32_ok, diag
+        "[bootdiag] bootlog bytes={} early={} kern={} mnt={} fs={} fat32_mirror={} diag=0x{:x}",
+        stats.total_bytes, stats.early_bytes, stats.kernel_bytes, fs_mounted, fs_ok, fat32_ok, diag
     );
     if blk_detail_len > 0
         && let Ok(detail) = core::str::from_utf8(&blk_detail[..blk_detail_len])

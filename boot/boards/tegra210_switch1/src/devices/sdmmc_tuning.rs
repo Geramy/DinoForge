@@ -251,6 +251,7 @@ pub fn execute_cmd19_tuning<B: SdhciBus>(
         _ => return Ok(SdmmcTuningResult { mode, tuned_tap: default_tap(sd.bus().is_t210b01()), window_size: 0 }),
     };
 
+    let saved_int_en = sd.rd32(SDHCI_INT_STATUS_EN);
     sd.wr32(TEGRA_SDMMC_VENTUNCTL1, 0);
     let t0 = ((sd.rd32(TEGRA_SDMMC_VENTUNCTL0) & 0xFFFF_1FFF) | iter_flag) & 0xFFFF_E03F;
     sd.wr32(TEGRA_SDMMC_VENTUNCTL0, t0 | (1 << 6) | TEGRA_TUNING_TAP_HW_UPDATED);
@@ -264,27 +265,16 @@ pub fn execute_cmd19_tuning<B: SdhciBus>(
     }
 
     let final_hc2 = sd.rd16(SDHCI_HOST_CTRL2);
+    sd.wr32(SDHCI_INT_STATUS_EN, saved_int_en);
+    let stale = sd.rd32(SDHCI_INT_STATUS);
+    if stale != 0 { sd.wr32(SDHCI_INT_STATUS, stale); }
     if (final_hc2 & SDHCI_CTRL2_TUNED_CLK) != 0 && (final_hc2 & SDHCI_CTRL2_EXEC_TUNING) == 0 {
         let tap = ((sd.rd32(TEGRA_SDMMC_VENDOR_CLOCK_CNTRL) >> 16) & 0xFF) as u8;
         let win = select_best_tuning_tap(&pass_mask, 1).map_or(1, |(_, w)| w);
         return Ok(SdmmcTuningResult { mode, tuned_tap: tap, window_size: win });
     }
 
-    sd.wr16(SDHCI_HOST_CTRL2, final_hc2 & !SDHCI_CTRL2_EXEC_TUNING);
-    if let Some((tap, win)) = select_best_tuning_tap(&pass_mask, SDMMC_SAMPLE_WIN_SIZE_MIN) {
-        let clk_off = sd.rd16(SDHCI_CLK_CTRL) & !0x0004;
-        sd.wr16(SDHCI_CLK_CTRL, clk_off);
-        let t0_clr = sd.rd32(TEGRA_SDMMC_VENTUNCTL0) & !TEGRA_TUNING_TAP_HW_UPDATED;
-        sd.wr32(TEGRA_SDMMC_VENTUNCTL0, t0_clr);
-        let vc = (sd.rd32(TEGRA_SDMMC_VENDOR_CLOCK_CNTRL) & !0x00FF_0000) | ((tap as u32) << 16);
-        sd.wr32(TEGRA_SDMMC_VENDOR_CLOCK_CNTRL, vc);
-        sd.wr32(TEGRA_SDMMC_VENTUNCTL0, t0_clr | TEGRA_TUNING_TAP_HW_UPDATED);
-        let hc2_set = (sd.rd16(SDHCI_HOST_CTRL2) & !SDHCI_CTRL2_EXEC_TUNING) | SDHCI_CTRL2_TUNED_CLK;
-        sd.wr16(SDHCI_HOST_CTRL2, hc2_set);
-        sd.wr16(SDHCI_CLK_CTRL, clk_off | 0x0004);
-        return Ok(SdmmcTuningResult { mode, tuned_tap: tap, window_size: win });
-    }
-
+    // Never keep UHS SDR104/SDR50 running untuned (TUNED_CLK == 0 causes CMD line conflicts).
     sd.wr16(SDHCI_HOST_CTRL2, final_hc2 & !(SDHCI_CTRL2_EXEC_TUNING | SDHCI_CTRL2_TUNED_CLK));
     sd.reset_cmd_dat();
     Err("SDMMC1 CMD19 tuning failed")
@@ -297,6 +287,8 @@ fn execute_tuning_step<B: SdhciBus>(sd: &mut TegraSdmmc<B>) -> bool {
     sd.wr16(SDHCI_BLOCK_SIZE, 64);
     sd.wr16(SDHCI_BLOCK_COUNT, 1);
     sd.wr16(SDHCI_XFER_MODE, SDHCI_XFER_SINGLE_READ);
+    // Match Hekate `_sdmmc_tuning_execute_once`: enable only BUFFER_READ_READY during CMD19.
+    sd.wr32(SDHCI_INT_STATUS_EN, SDHCI_BUFFER_READ_READY);
     let stale = sd.rd32(SDHCI_INT_STATUS);
     if stale != 0 { sd.wr32(SDHCI_INT_STATUS, stale); }
     let clk_off = sd.rd16(SDHCI_CLK_CTRL) & !0x0004;
@@ -309,16 +301,21 @@ fn execute_tuning_step<B: SdhciBus>(sd: &mut TegraSdmmc<B>) -> bool {
     sd.wr16(SDHCI_CLK_CTRL, clk_off | 0x0004);
     let _ = sd.rd16(SDHCI_CLK_CTRL);
 
-    for _ in 0..4_000u32 {
+    for _ in 0..5_000u32 {
         let st = sd.rd32(SDHCI_INT_STATUS);
         if (st & SDHCI_BUFFER_READ_READY) != 0 {
             sd.wr32(SDHCI_INT_STATUS, SDHCI_BUFFER_READ_READY);
+            sd.wr32(SDHCI_INT_STATUS_EN, 0);
+            let _ = sd.rd16(SDHCI_CLK_CTRL);
             sd.bus_mut().delay_us(1);
             return true;
         }
-        if (st & SDHCI_INT_ERR_MASK) != 0 { sd.wr32(SDHCI_INT_STATUS, st); break; }
+        sd.bus_mut().delay_us(1);
     }
     sd.reset_cmd_dat();
+    sd.wr32(SDHCI_INT_STATUS_EN, 0);
+    let _ = sd.rd16(SDHCI_CLK_CTRL);
+    sd.bus_mut().delay_us(1);
     false
 }
 

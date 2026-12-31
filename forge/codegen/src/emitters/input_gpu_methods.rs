@@ -40,13 +40,19 @@ pub(crate) fn write_input_and_gpu_platform_methods(
              \x20           }}\n\
              \x20       }}\n\
              \x20       let mut w = SliceW {{ b: out, n: 0 }};\n\
+             \x20       let (st, i2c_st, fps, ldo6, gx) = self.touch0.hw.diag_summary();\n\
              \x20       let _ = write!(\n\
              \x20           w,\n\
-             \x20           \"touch=stm-fts4 online={{}} id=0x{{:04x}} fw=0x{{:04x}} clone={{}}\",\n\
+             \x20           \"touch=stm-fts4 online={{}} id=0x{{:04x}} fw=0x{{:04x}} clone={{}} st={{}} i2c=0x{{:x}} fps=0x{{:02x}} ldo6=0x{{:02x}} gx=0x{{:02x}}\",\n\
              \x20           self.touch0.hw.is_online(),\n\
              \x20           self.touch0.hw.chip_id(),\n\
              \x20           self.touch0.hw.fw_ver(),\n\
              \x20           self.touch0.hw.is_clone(),\n\
+             \x20           st,\n\
+             \x20           i2c_st,\n\
+             \x20           fps,\n\
+             \x20           ldo6,\n\
+             \x20           gx,\n\
              \x20       );\n\
              \x20       w.n\n\
              \x20   }}"

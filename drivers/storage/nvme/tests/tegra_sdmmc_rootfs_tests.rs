@@ -1139,6 +1139,12 @@ fn tegra_sdmmc_executes_cmd19_tuning_when_1v8_uhs_active_without_tuned_clk() {
     let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
         open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 512);
 
+    // Boot-time inheritance never runs destructive CMD19 on untuned UHS; it steps down SDCLK
+    // divider safely first, and explicit `train_high_speed_or_uhs()` executes CMD19 tuning.
+    assert_eq!(dev.hw.bus().cmd19_count, 0);
+    assert_eq!((dev.hw.bus().clk_ctrl >> 8) & 0xFF, 2);
+    let _ = dev.hw.train_high_speed_or_uhs();
+
     assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::UhsSdr104);
     assert_eq!(dev.hw.tuned_tap(), 0x37);
     assert!(dev.hw.tuning_state().tuning_passed);
@@ -1345,10 +1351,18 @@ fn tegra_sdmmc_inherits_tegra_vendor_tap_without_hc2_tuned_clk_bit() {
     let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
         open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
 
-    assert_eq!(dev.hw.bus().cmd19_count, 0, "must NOT re-run CMD19 when Tegra vendor tap is set");
+    assert_eq!(dev.hw.bus().cmd19_count, 0, "must NOT re-run destructive CMD19 on boot handoff");
     assert_eq!(dev.hw.speed_mode(), SdmmcSpeedMode::UhsSdr104);
     assert_eq!(dev.hw.tuned_tap(), 0x24);
-    assert!(dev.hw.tuning_state().tuning_passed);
+    assert!(
+        !dev.hw.tuning_state().tuning_passed,
+        "hc2=0x000b has TUNED_CLK=0 and must be reported honestly as untuned"
+    );
+    assert_eq!(
+        (dev.hw.bus().clk_ctrl >> 8) & 0xFF,
+        2,
+        "untuned SDR104 handoff must step down internal SDCLK divider to safe div=2"
+    );
     assert_eq!(dev.hw.backing_kind(), RootfsBackingKind::Fat32Image);
     assert_eq!(dev.hw.probe_trace().stage, 13);
     assert_eq!(dev.hw.diag_state().read_errs, 0);

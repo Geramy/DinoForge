@@ -63,6 +63,8 @@ pub(crate) const GPIO_X_OE: u64 = 0x51C;
 pub(crate) const GPIO_X_IN: u64 = 0x53C;
 
 pub(crate) const MAX77620_I2C_ADDR: u8 = 0x3C;
+pub(crate) const MAX77620_REG_FPS_LDO6: u8 = 0x4C;
+pub(crate) const MAX77620_FPS_LDO6_NONE: u8 = 0xF8; // FPS_SRC_NONE(3<<6) | PU_PERIOD(7<<3) | PD_PERIOD(0)
 pub(crate) const MAX77620_REG_LDO6_CFG: u8 = 0x2F;
 pub(crate) const MAX77620_LDO6_2V9_ENABLE: u8 = 0xEA; // 800mV + 42*50mV = 2900mV | EN(0xC0)
 
@@ -148,6 +150,12 @@ impl TegraTouchAuxMmio {
         self.gpio_base
             .map(|gb| (MmioRegion::new(gb).read32(GPIO_X_IN) & TEGRA_GPIO_X1_TOUCH_INT_BIT) == 0)
             .unwrap_or(true)
+    }
+
+    pub(crate) fn read_gpio_x_in(&self) -> u32 {
+        self.gpio_base
+            .map(|gb| MmioRegion::new(gb).read32(GPIO_X_IN))
+            .unwrap_or(0)
     }
 }
 

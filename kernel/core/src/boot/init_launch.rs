@@ -185,7 +185,7 @@ pub(super) fn load_and_enter_init_phase<A: Arch, P: PlatformDevices>(
                 }
                 devices.init_platform_input();
                 {
-                    let mut diag = [0u8; 96];
+                    let mut diag = [0u8; 160];
                     let dlen = devices.format_input_diag(&mut diag);
                     if dlen > 0
                         && let Ok(s) = core::str::from_utf8(&diag[..dlen])

@@ -231,6 +231,7 @@ rails = [
   { name = "LDO0_DSI", reg = 0x23, mv = 1200, enable_val = 0xD0, delay_us = 100 },
   { name = "LDO2_SDMMC", reg = 0x27, mv = 3300, enable_val = 0xF2, delay_us = 500 },
   { name = "LDO4_RTC", reg = 0x2B, mv = 1000, enable_val = 0xD0, delay_us = 100 },
+  { name = "FPS_LDO6_NONE", reg = 0x4C, mv = 2900, enable_val = 0xF8, delay_us = 100 },
   { name = "LDO6_TOUCH", reg = 0x2F, mv = 2900, enable_val = 0xEA, delay_us = 1000 },
 ]
 

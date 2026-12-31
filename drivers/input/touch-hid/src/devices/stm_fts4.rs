@@ -19,6 +19,10 @@ pub struct StmFts4TouchHw {
     is_clone: bool,
     chip_id: u16,
     fw_ver: u16,
+    init_err_stage: u8,
+    ldo6_fps_rb: u8,
+    ldo6_cfg_rb: u8,
+    last_i2c_status: u32,
     has_polled: bool,
     last_i2c_poll_ns: u64,
     active_contacts: [Option<TouchPoint>; MAX_TOUCH_POINTS],
@@ -41,6 +45,10 @@ impl StmFts4TouchHw {
             is_clone: false,
             chip_id: 0,
             fw_ver: 0,
+            init_err_stage: 0,
+            ldo6_fps_rb: 0,
+            ldo6_cfg_rb: 0,
+            last_i2c_status: 0,
             has_polled: false,
             last_i2c_poll_ns: 0,
             active_contacts: [None; MAX_TOUCH_POINTS],
@@ -49,39 +57,26 @@ impl StmFts4TouchHw {
         }
     }
 
-    pub const fn is_online(&self) -> bool {
-        self.online
+    pub const fn is_online(&self) -> bool { self.online }
+    pub const fn chip_id(&self) -> u16 { self.chip_id }
+    pub const fn fw_ver(&self) -> u16 { self.fw_ver }
+    pub const fn is_clone(&self) -> bool { self.is_clone }
+
+    /// Returns `(init_err_stage, last_i2c_status, ldo6_fps_rb, ldo6_cfg_rb, gpio_x_in)` for `/proc/bootdiag`.
+    pub fn diag_summary(&self) -> (u8, u32, u8, u8, u32) {
+        (self.init_err_stage, self.last_i2c_status, self.ldo6_fps_rb, self.ldo6_cfg_rb, self.aux.read_gpio_x_in())
     }
 
-    pub const fn chip_id(&self) -> u16 {
-        self.chip_id
-    }
-
-    pub const fn fw_ver(&self) -> u16 {
-        self.fw_ver
-    }
-
-    pub const fn is_clone(&self) -> bool {
-        self.is_clone
-    }
-
-    pub fn compensate_coords(raw_x: u16, raw_y: u16) -> (u16, u16) {
-        fts4_compensate_coords(raw_x, raw_y)
-    }
-
-    pub fn decode_event(raw: &[u8; 8]) -> Fts4DecodedEvent {
-        fts4_decode_event(raw)
-    }
-
-    fn usleep(&self, us: u32) {
-        self.aux.usleep(us);
-    }
+    pub fn compensate_coords(raw_x: u16, raw_y: u16) -> (u16, u16) { fts4_compensate_coords(raw_x, raw_y) }
+    pub fn decode_event(raw: &[u8; 8]) -> Fts4DecodedEvent { fts4_decode_event(raw) }
+    fn usleep(&self, us: u32) { self.aux.usleep(us); }
 
     /// Runs the complete Switch 1 cold-boot touch power, pinmux, I2C3 clock, reset,
     /// chip-ID verification, and multi-touch sense-enable sequence.
     pub fn init_hardware(&mut self) -> Result<(), HalError> {
         self.init_attempted = true;
         if !self.i2c.is_hw_present() {
+            self.init_err_stage = 1;
             return Err(HalError::Unsupported);
         }
 
@@ -93,11 +88,30 @@ impl StmFts4TouchHw {
         self.usleep(20);
 
         if let Some(i2c5_base) = self.aux.pmic_i2c5_base {
+            let i2c5_r = MmioRegion::new(i2c5_base);
             let i2c5 = MmioI2cBus::with_kind(Some(i2c5_base), I2cControllerKind::Tegra210);
+            // Detach LDO6 from MAX77620 FPS slot before enabling 2.9V touch rail (Hekate max7762x.c).
+            let _ = i2c5.write(
+                MAX77620_I2C_ADDR,
+                &[MAX77620_REG_FPS_LDO6, MAX77620_FPS_LDO6_NONE],
+            );
             let _ = i2c5.write(
                 MAX77620_I2C_ADDR,
                 &[MAX77620_REG_LDO6_CFG, MAX77620_LDO6_2V9_ENABLE],
             );
+            self.usleep(1_000);
+            self.ldo6_fps_rb = crate::i2c::tegra::tegra_i2c_read_reg_normal(
+                i2c5_r,
+                MAX77620_I2C_ADDR,
+                MAX77620_REG_FPS_LDO6,
+            )
+            .unwrap_or(0);
+            self.ldo6_cfg_rb = crate::i2c::tegra::tegra_i2c_read_reg_normal(
+                i2c5_r,
+                MAX77620_I2C_ADDR,
+                MAX77620_REG_LDO6_CFG,
+            )
+            .unwrap_or(0);
         }
 
         if let Some(pbase) = self.aux.pinmux_base {
@@ -120,7 +134,10 @@ impl StmFts4TouchHw {
             let _ = c.read32(CAR_RST_DEV_U_SET);
         }
 
-        self.i2c.init_tegra210()?;
+        if let Err(e) = self.i2c.init_tegra210() {
+            self.init_err_stage = 2;
+            return Err(e);
+        }
         self.usleep(10_000);
         self.aux.set_reset_pin(true);
         self.usleep(15_000);
@@ -128,6 +145,7 @@ impl StmFts4TouchHw {
 
         for _ in 0..3u8 {
             if self.probe_and_enable().is_ok() {
+                self.init_err_stage = 0;
                 self.online = true;
                 return Ok(());
             }
@@ -138,15 +156,20 @@ impl StmFts4TouchHw {
 
     fn probe_and_enable(&mut self) -> Result<(), HalError> {
         let mut info = [0u8; 7];
-        self.i2c.write_read(
+        if let Err(e) = self.i2c.write_read(
             FTS4_I2C_ADDR,
             &[FTS4_CMD_HW_REG_RW, 0x00, FTS4_HW_REG_CHIP_ID_INFO],
             &mut info,
-        )?;
+        ) {
+            self.init_err_stage = 3;
+            self.last_i2c_status = if e == HalError::Exhausted { 0xEE } else { 0x0F };
+            return Err(e);
+        }
         let chip_id = ((info[1] as u16) << 8) | (info[2] as u16);
         self.chip_id = chip_id;
         self.fw_ver = ((info[3] as u16) << 8) | (info[4] as u16);
         if chip_id != FTS4_CHIP_ID_EXPECTED {
+            self.init_err_stage = 4;
             return Err(HalError::Unsupported);
         }
 

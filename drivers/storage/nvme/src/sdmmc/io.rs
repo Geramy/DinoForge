@@ -169,9 +169,14 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         count: u16,
         buf: &mut [u8],
     ) -> Result<(), HalError> {
-        let res = self.read_raw_blocks_live_inner(phys_lba, count, buf);
-        if res.is_err() {
+        let mut res = self.read_raw_blocks_live_inner(phys_lba, count, buf);
+        if res.is_err() && self.live_card {
             self.diag.read_errs = self.diag.read_errs.saturating_add(1);
+            let _ = self.step_down_sdclk_divider(1, true);
+            res = self.read_raw_blocks_live_inner(phys_lba, count, buf);
+            if res.is_err() {
+                self.diag.read_errs = self.diag.read_errs.saturating_add(1);
+            }
         }
         res
     }
@@ -275,9 +280,14 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
         count: u16,
         buf: &[u8],
     ) -> Result<(), HalError> {
-        let res = self.write_raw_blocks_live_inner(phys_lba, count, buf);
-        if res.is_err() {
+        let mut res = self.write_raw_blocks_live_inner(phys_lba, count, buf);
+        if res.is_err() && self.live_card {
             self.diag.write_errs = self.diag.write_errs.saturating_add(1);
+            let _ = self.step_down_sdclk_divider(2, true);
+            res = self.write_raw_blocks_live_inner(phys_lba, count, buf);
+            if res.is_err() {
+                self.diag.write_errs = self.diag.write_errs.saturating_add(1);
+            }
         }
         res
     }

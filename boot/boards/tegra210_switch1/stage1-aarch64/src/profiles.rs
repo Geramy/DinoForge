@@ -136,6 +136,7 @@ static SWITCH1_PMIC_WRITES: &[PmicRegWrite] = &[
     PmicRegWrite { reg: 0x23, value: 0xD0, delay_us: 100 },
     PmicRegWrite { reg: 0x27, value: 0xF2, delay_us: 500 },
     PmicRegWrite { reg: 0x2B, value: 0xD0, delay_us: 100 },
+    PmicRegWrite { reg: 0x4C, value: 0xF8, delay_us: 100 },
     PmicRegWrite { reg: 0x2F, value: 0xEA, delay_us: 1000 },
 ];
 

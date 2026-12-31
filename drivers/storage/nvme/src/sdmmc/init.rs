@@ -86,13 +86,14 @@ impl<B: SdhciBus> TegraSdmmcCore<B> {
             self.live_card = true;
             self.initialized = true;
             let inherited = self.detect_inherited_speed_mode();
-            // Inherit Stage-1's already-working bus mode directly; only run CMD19 tuning if
-            // Stage-1 switched to 1.8V UHS-I without completing tap tuning. Never attempt a
-            // host-only CMD6 HS switch here without a matching CAR clock transition.
+            // Inherit Stage-1's already-working bus mode directly. If Stage-1 handed off 1.8V
+            // UHS-I SDR50/SDR104 without hardware `TUNED_CLK` (`hc2 = 0x000b`), step down the
+            // internal SDHCI clock divider safely (div 2 -> ~51 MHz) instead of running untuned
+            // at 204 MHz or issuing destructive CMD19 re-tuning.
             if matches!(inherited.mode, SdmmcSpeedMode::UhsSdr50 | SdmmcSpeedMode::UhsSdr104)
                 && !inherited.tuning_passed
             {
-                let _ = self.train_high_speed_or_uhs();
+                let _ = self.step_down_sdclk_divider(2, false);
             }
             return Ok(());
         }

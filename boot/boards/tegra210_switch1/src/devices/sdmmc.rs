@@ -134,7 +134,7 @@ impl SdhciBus for MmioSdhciBus {
         if !self.supports_1v8_switch() { return Err("SDMMC1 1.8V rail switch unavailable"); }
         let mut i2c = TegraI2cController::new(self.aux.pmic_i2c_base);
         i2c.write_reg(self.aux.pmic_addr, MAX77620_REG_LDO2_CFG, MAX77620_LDO2_1V8_ENABLE)?;
-        self.delay_us(150);
+        self.delay_us(5_000);
 
         let pmc = MmioRegion::new(self.aux.pmc_base);
         pmc.write32(PMC_PWR_DET, pmc.read32(PMC_PWR_DET) | PMC_SDMMC1_IO_RAIL_BIT);
@@ -154,8 +154,11 @@ impl SdhciBus for MmioSdhciBus {
     fn set_car_clk_source(&mut self, clk_src: u32) {
         if self.aux.car_base != 0 {
             let car = MmioRegion::new(self.aux.car_base);
+            // Gate SDMMC1 clock (CAR_CLK_ENB_L bit 14) while changing divider per Tegra210 clock.c.
+            car.write32(0x324, 1 << 14); // CLK_ENB_L_CLR
             car.write32(CAR_CLK_SOURCE_SDMMC1, clk_src);
-            let _ = car.read32(CAR_CLK_SOURCE_SDMMC1);
+            car.write32(0x320, 1 << 14); // CLK_ENB_L_SET
+            let _ = car.read32(0x300); // RST_DEV_L_SET commit readback
         }
     }
 
