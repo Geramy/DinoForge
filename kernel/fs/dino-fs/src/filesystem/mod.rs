@@ -4,12 +4,14 @@ mod alloc;
 mod dir_ops;
 mod extent_plan;
 mod metadata;
+mod migrate;
 mod read;
 mod snapshot;
 mod write;
 mod write_range;
 
 pub use extent_plan::{DinoCrc32cStream, DinoExtentPlan};
+pub use migrate::migrate_offline_fbe_files;
 
 use ::alloc::boxed::Box;
 use ::alloc::vec;

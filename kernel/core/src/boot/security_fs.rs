@@ -3,7 +3,7 @@ use crate::state::SECURITY_ENGINE;
 use core::fmt::Write;
 use drv_pci::rebar::VirtualMmioBridge;
 use drv_sec_tpm2::{TPM2_CRB_PHYS_BASE, Tpm2Device, Tpm2Hw};
-use kernel_dino_fs::{DinoFs, INODE_FILE};
+use kernel_dino_fs::DinoFs;
 use kernel_driver_kit::sec_crtp::{ProtectionClass, hash_256};
 use kernel_hal::{Arch, BlockDevice, HalError, PlatformConsole, PlatformDevices, PlatformInfo};
 use runtime_abi::{BootInfo, FirmwareTableKind};
@@ -137,81 +137,6 @@ fn unpack_binfs_to_dinofs<B: BlockDevice>(
     written
 }
 
-/// Detects offline-packed (`mkfs`) plaintext files whose inode carries `protection_class > 0`
-/// (e.g. `config/devices.toml`, `config/users.toml`, `config/services/*.toml`) and migrates them
-/// in place to live 4-class FBE encryption on first boot. Falls back to pass-through FBE only if
-/// the backing volume is read-only / unwritable.
-fn migrate_offline_fbe_files<B: BlockDevice>(fs: &mut DinoFs, blk: &mut B) -> usize {
-    let probe = fs.inodes.iter().find_map(|ino| {
-        if ino.in_use != 0
-            && ino.kind == INODE_FILE
-            && ino.protection_class != 0
-            && ino.size_bytes > 0
-            && ino.size_bytes <= 1024 * 1024
-        {
-            Some((alloc::string::String::from(ino.name_str()), ino.size_bytes as usize))
-        } else {
-            None
-        }
-    });
-    let Some((probe_name, probe_size)) = probe else {
-        return 0;
-    };
-    let mut probe_buf = alloc::vec![0u8; probe_size];
-    if fs.read_file(blk, &probe_name, &mut probe_buf).is_ok() {
-        return 0;
-    }
-
-    kernel_dino_fs::clear_fbe_cipher();
-    if fs.read_file(blk, &probe_name, &mut probe_buf).is_err() {
-        kernel_dino_fs::set_fbe_cipher(crate::state::kernel_fbe_cipher);
-        return 0;
-    }
-
-    let targets: alloc::vec::Vec<(alloc::string::String, usize, u32, Option<u32>)> = fs
-        .inodes
-        .iter()
-        .filter(|ino| {
-            ino.in_use != 0
-                && ino.kind == INODE_FILE
-                && ino.protection_class != 0
-                && ino.size_bytes > 0
-                && ino.size_bytes <= 4 * 1024 * 1024
-        })
-        .map(|ino| {
-            (
-                alloc::string::String::from(ino.name_str()),
-                ino.size_bytes as usize,
-                ino.alloc_group as u32,
-                ino.explicit_posix_mode(),
-            )
-        })
-        .collect();
-
-    let mut plain_files: alloc::vec::Vec<(alloc::string::String, alloc::vec::Vec<u8>, u32, Option<u32>)> =
-        alloc::vec::Vec::with_capacity(targets.len());
-    for (name, sz, ag, mode) in targets {
-        let mut buf = alloc::vec![0u8; sz];
-        if let Ok(n) = fs.read_file(blk, &name, &mut buf) {
-            buf.truncate(n);
-            plain_files.push((name, buf, ag, mode));
-        }
-    }
-
-    kernel_dino_fs::set_fbe_cipher(crate::state::kernel_fbe_cipher);
-    let mut migrated = 0usize;
-    for (name, data, ag, mode) in &plain_files {
-        if fs.write_file_with_mode(blk, name, data, *ag, *mode).is_ok() {
-            migrated += 1;
-        } else {
-            // Read-only / unwritable backing media: keep pass-through so offline config/* stays readable.
-            kernel_dino_fs::clear_fbe_cipher();
-            return 0;
-        }
-    }
-    migrated
-}
-
 #[inline(never)]
 pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
     boot_info: &BootInfo,
@@ -258,7 +183,11 @@ pub(super) fn mount_and_unpack_dinofs<A: Arch, P: PlatformDevices>(
                     }
                 }
                 if pre_populated {
-                    let _ = migrate_offline_fbe_files(&mut fs, blk);
+                    let _ = kernel_dino_fs::migrate_offline_fbe_files(
+                        &mut fs,
+                        blk,
+                        crate::state::kernel_fbe_cipher,
+                    );
                 }
                 if fs.stat_file("machine.id").is_none() {
                     let _ = fs.write_file(blk, "machine.id", P::Info::MACHINE_ID.as_bytes(), 0);
