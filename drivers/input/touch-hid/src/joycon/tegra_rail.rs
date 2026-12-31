@@ -204,7 +204,7 @@ impl SwitchJoyConRailHw {
                 if payload.len() >= 12
                     && (payload[0] == JC_HID_INPUT_RPT
                         || payload[0] == JC_HID_SUBCMD_RPT
-                        || payload[0] == 0x00)
+                        || (cmd == JC_HORI_INPUT_CMD && payload[0] == 0x00))
                 {
                     let b_raw = (payload[3] as u32)
                         | ((payload[4] as u32) << 8)
