@@ -62,6 +62,7 @@ enum XferDir {
 /// ordering (re-arming next block's BRR/BWR on FIFO word 128 just like silicon & QEMU `sdhci.c`).
 struct MockSdhciController {
     disk: Vec<u8>,
+    block_addressing: bool,
     blk_size: u16,
     blk_count: u16,
     argument: u32,
@@ -112,6 +113,7 @@ impl MockSdhciController {
         };
         Self {
             disk,
+            block_addressing: true,
             blk_size: 512,
             blk_count: 0,
             argument: 0,
@@ -155,6 +157,11 @@ impl MockSdhciController {
         }
     }
 
+    fn with_byte_addressing(mut self) -> Self {
+        self.block_addressing = false;
+        self
+    }
+
     fn exec_cmd(&mut self, cmd_reg: u16) {
         let opcode = ((cmd_reg >> 8) & 0x3F) as u8;
         self.cold_cmds.push(opcode);
@@ -176,7 +183,11 @@ impl MockSdhciController {
                 self.int_status |= SDHCI_INT_CMD_COMPLETE;
             }
             CMD41_SD_SEND_OP_COND if was_app => {
-                self.response0 = 0xC0FF_8000; // Ready + SDHC CCS=1
+                self.response0 = if self.block_addressing {
+                    0xC0FF_8000
+                } else {
+                    0x80FF_8000
+                };
                 self.int_status |= SDHCI_INT_CMD_COMPLETE;
             }
             CMD6_SET_BUS_WIDTH if was_app => {
@@ -234,7 +245,11 @@ impl MockSdhciController {
                     self.cmd18_count += 1;
                 }
                 self.xfer_dir = XferDir::Read;
-                self.xfer_lba = self.argument as u64;
+                self.xfer_lba = if self.block_addressing {
+                    self.argument as u64
+                } else {
+                    (self.argument as u64) / 512
+                };
                 self.blocks_remaining = if opcode == CMD17_READ_SINGLE {
                     1
                 } else {
@@ -250,7 +265,11 @@ impl MockSdhciController {
                     self.cmd25_count += 1;
                 }
                 self.xfer_dir = XferDir::Write;
-                self.xfer_lba = self.argument as u64;
+                self.xfer_lba = if self.block_addressing {
+                    self.argument as u64
+                } else {
+                    (self.argument as u64) / 512
+                };
                 self.blocks_remaining = if opcode == CMD24_WRITE_SINGLE {
                     1
                 } else {
@@ -562,9 +581,8 @@ fn build_mbr_fat32_disk(rootfs_img: Option<&[u8]>, part2_dinofs: Option<&[u8]>) 
         let off = fat_lba * 512 + (cluster as usize) * 4;
         disk[off..off + 4].copy_from_slice(&val.to_le_bytes());
     };
-    let cluster_off = |cluster: u32| -> usize {
-        (data_lba + (cluster as usize - 2) * (spc as usize)) * 512
-    };
+    let cluster_off =
+        |cluster: u32| -> usize { (data_lba + (cluster as usize - 2) * (spc as usize)) * 512 };
 
     // Reserved FAT entries + root(2), EFI(3), DINOFORGE(4)
     set_fat(&mut disk, 0, 0x0FFF_FFF8);
@@ -575,7 +593,13 @@ fn build_mbr_fat32_disk(rootfs_img: Option<&[u8]>, part2_dinofs: Option<&[u8]>) 
 
     // Root dir (cluster 2): "EFI" (8.3)
     let root_off = cluster_off(2);
-    write_short_entry(&mut disk[root_off..root_off + 32], b"EFI        ", 0x10, 3, 0);
+    write_short_entry(
+        &mut disk[root_off..root_off + 32],
+        b"EFI        ",
+        0x10,
+        3,
+        0,
+    );
 
     // EFI dir (cluster 3): LFN "DINOFORGE" + 8.3 "DINOFO~1" (9-char dir name!)
     let efi_off = cluster_off(3);
@@ -749,10 +773,47 @@ fn fat32_hosted_rootfs_img_with_spc8_and_lfn_mounts_real_dinofs_and_reads_file()
     let ctrl = dev.hw.bus();
     assert_eq!(ctrl.ordering_violations, 0);
     assert_eq!(&ctrl.disk[0..512], mbr_snapshot.as_slice());
-    assert_eq!(
-        &ctrl.disk[2048 * 512..2049 * 512],
-        vbr_snapshot.as_slice()
-    );
+    assert_eq!(&ctrl.disk[2048 * 512..2049 * 512], vbr_snapshot.as_slice());
+}
+
+#[test]
+fn reused_sdsc_card_detects_byte_addressing_and_mounts_both_backing_layouts() {
+    let mut img_blk = MemBlock::new(512);
+    let mut original = DinoFs::format(&mut img_blk, 4).expect("format DinoFS");
+    let marker = b"sdsc-byte-addressing-rootfs-marker";
+    original
+        .write_file(&mut img_blk, "etc/sdsc-marker", marker, 0)
+        .expect("write marker");
+
+    for partition in [false, true] {
+        let sd_image = if partition {
+            build_mbr_fat32_disk(None, Some(&img_blk.data))
+        } else {
+            build_mbr_fat32_disk(Some(&img_blk.data), None)
+        };
+        let bus = MockSdhciController::new(sd_image, true).with_byte_addressing();
+        let mut dev: BlockEngine<TegraSdmmcCore<MockSdhciController>, TestCoherentDma> =
+            open_tegra_sdmmc_with_bus(TegraSdmmcSlot::MicroSd1, bus, 8192);
+        assert_eq!(
+            dev.hw.backing_kind(),
+            if partition {
+                RootfsBackingKind::Partition
+            } else {
+                RootfsBackingKind::Fat32Image
+            }
+        );
+        let mounted = DinoFs::mount(&mut dev).expect("mount SDSC-backed DinoFS");
+        let mut out = vec![0u8; marker.len()];
+        let n = mounted
+            .read_file(&mut dev, "etc/sdsc-marker", &mut out)
+            .expect("read marker through SDSC addressing");
+        assert_eq!(&out[..n], marker);
+        assert_eq!(
+            dev.hw.bus().write_count,
+            0,
+            "mount and read must not write SD"
+        );
+    }
 }
 
 #[test]
